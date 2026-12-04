@@ -395,7 +395,7 @@ if (!window.customCards.some((card) => card.type === "cul-max-queue-card")) {
     name: "CUL MAX radio queue",
     description: "What is waiting for radio time: send budget, remaining time, commands and pending configuration",
     preview: false,
-    documentationURL: "https://github.com/thnow/MAX-via-Cul/blob/main/README.md",
+    documentationURL: "https://github.com/thnow/MAX-via-Cul/wiki/Dashboard-Cards",
   });
 }
 

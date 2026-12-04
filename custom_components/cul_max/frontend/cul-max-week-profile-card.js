@@ -1733,7 +1733,7 @@ if (!window.customCards.some((card) => card.type === "cul-max-week-profile-card"
     name: "CUL MAX Week Profile",
     description: "Week program card for MAX! thermostats with timeline, status and editing",
     preview: true,
-    documentationURL: "https://github.com/thnow/MAX-via-Cul/blob/main/README.md",
+    documentationURL: "https://github.com/thnow/MAX-via-Cul/wiki/Dashboard-Cards",
   });
 }
 

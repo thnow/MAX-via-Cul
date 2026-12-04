@@ -151,7 +151,7 @@ heating dashboard. Each step links to the details further down.
 
 Devices that were paired with a MAX! Cube before must be **reset** first – they
 remember their old central. The reset steps per device type are in the
-[extended guide](custom_components/cul_max/README.en.md#reset-and-pairing).
+[extended guide](https://github.com/thnow/MAX-via-Cul/wiki/Pairing-and-Reset).
 
 ### Words used here
 
@@ -171,7 +171,7 @@ The config flow first asks how the CUL is connected:
 - **USB stick / serial:** the serial device (prefer the stable name below
   `/dev/serial/by-id/`) and the baud rate, usually `38400`. Running Home
   Assistant OS in a VM (e.g. Proxmox)? Pass the stick through and reboot the VM
-  from the hypervisor, see the [extended guide](custom_components/cul_max/README.en.md#setup).
+  from the hypervisor, see the [extended guide](https://github.com/thnow/MAX-via-Cul/wiki/Installation-and-Setup#setup).
 
 Then it asks for the **own MAX! address** of the integration (6-digit hex,
 default `123456`). Keep the proposal unless you run several CULs – each needs
@@ -194,8 +194,8 @@ Put the device into pairing mode while the window is open:
 - Wall thermostat: reset or enter pairing mode from the device menu, depending on firmware.
 
 Detailed reset and pairing notes are in
-[the extended English guide](custom_components/cul_max/README.en.md#reset-and-pairing)
-and [the German guide](custom_components/cul_max/README.md#reset-und-anlernen).
+[the extended English guide](https://github.com/thnow/MAX-via-Cul/wiki/Pairing-and-Reset)
+and [the German guide](https://github.com/thnow/MAX-via-Cul/wiki/DE-Anlernen-und-Reset).
 
 ## Common Workflows
 
@@ -233,7 +233,7 @@ regulate on any temperature sensor in Home Assistant (Zigbee, Matter, …): in
 the week program card tap *Regelung nach* → *ändern*, pick the sensor and press
 *Übernehmen* – or call `cul_max.set_external_temperature_sensor`. The
 integration then acts as a wall thermostat for that room. Details in the
-[extended guide](custom_components/cul_max/README.en.md#external-room-sensor-virtual-wall-thermostat).
+[extended guide](https://github.com/thnow/MAX-via-Cul/wiki/Room-Sensor).
 
 ### Boost duration per thermostat
 
@@ -243,7 +243,7 @@ Each radiator thermostat has a *Boost duration* (0, 5, 10, 15, 20, 25, 30 or
 time and valve limits are set with `cul_max.set_valve_config`. The thermostat
 cannot report these values, so they show as unknown until set here; the first
 write sends the factory settings for the rest. Details in the
-[extended guide](custom_components/cul_max/README.en.md#boost-duration-and-valve-settings).
+[extended guide](https://github.com/thnow/MAX-via-Cul/wiki/Services-and-Examples#boost-duration-and-valve-settings).
 
 ### A bit warmer for now
 
@@ -422,7 +422,7 @@ profile again.
 
 The device still belongs to an old Cube or another controller and ignores this
 integration. Reset it (steps in the
-[extended guide](custom_components/cul_max/README.en.md#still-paired-with-another-controller))
+[extended guide](https://github.com/thnow/MAX-via-Cul/wiki/Pairing-and-Reset#still-paired-with-another-controller))
 and pair it again.
 
 ### A card is missing or looks old after an update
@@ -453,10 +453,12 @@ point; *Zurück zum Plan* in the card does it right away.
 
 ## More Documentation
 
-The extended notes for reset procedures, entities, topology handling and
-diagnostics are available in
-[English](custom_components/cul_max/README.en.md) and
-[German](custom_components/cul_max/README.md).
+The detailed documentation lives in the
+[wiki](https://github.com/thnow/MAX-via-Cul/wiki) – in [English](https://github.com/thnow/MAX-via-Cul/wiki/Home) and
+[German](https://github.com/thnow/MAX-via-Cul/wiki/DE-Startseite): reset and pairing, entities, room sensors,
+window contacts, topology, services with examples, radio budget and
+troubleshooting. Questions and ideas are welcome in the
+[Discussions](https://github.com/thnow/MAX-via-Cul/discussions).
 
 ## Development
 
@@ -496,6 +498,12 @@ Repository layout:
 - no generated Python caches committed
 
 ## Changelog
+
+### Unreleased
+
+- Documentation moved to the [wiki](https://github.com/thnow/MAX-via-Cul/wiki)
+  (English and German, one page per topic); questions and ideas in the new
+  [Discussions](https://github.com/thnow/MAX-via-Cul/discussions).
 
 ### 0.6.12
 

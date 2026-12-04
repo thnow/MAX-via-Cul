@@ -173,6 +173,6 @@ if (!window.customCards.some((card) => card.type === "cul-max-topology-card")) {
     name: "CUL MAX topology",
     description: "Topology picture of the MAX! installation, opens in full size in a new tab",
     preview: false,
-    documentationURL: "https://github.com/thnow/MAX-via-Cul/blob/main/README.md",
+    documentationURL: "https://github.com/thnow/MAX-via-Cul/wiki/Dashboard-Cards",
   });
 }

@@ -473,6 +473,6 @@ if (!window.customCards.some((card) => card.type === "cul-max-pairing-card")) {
     name: "CUL MAX pairing",
     description: "Pair MAX! devices: countdown, found devices, suggested name, area and room link",
     preview: false,
-    documentationURL: "https://github.com/thnow/MAX-via-Cul/blob/main/README.md",
+    documentationURL: "https://github.com/thnow/MAX-via-Cul/wiki/Dashboard-Cards",
   });
 }

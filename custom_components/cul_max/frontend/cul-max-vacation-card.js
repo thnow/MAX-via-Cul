@@ -736,6 +736,6 @@ if (!window.customCards.some((card) => card.type === "cul-max-vacation-card")) {
     name: "CUL MAX vacation",
     description: "Vacation and summer mode for all MAX! thermostats: return, temperature, preheating, status",
     preview: true,
-    documentationURL: "https://github.com/thnow/MAX-via-Cul/blob/main/README.md",
+    documentationURL: "https://github.com/thnow/MAX-via-Cul/wiki/Dashboard-Cards",
   });
 }
