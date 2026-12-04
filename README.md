@@ -499,11 +499,13 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.13
 
 - Documentation moved to the [wiki](https://github.com/thnow/MAX-via-Cul/wiki)
   (English and German, one page per topic); questions and ideas in the new
   [Discussions](https://github.com/thnow/MAX-via-Cul/discussions).
+- The cards' documentation link in the card picker opens the wiki page about
+  the dashboard cards.
 
 ### 0.6.12
 
