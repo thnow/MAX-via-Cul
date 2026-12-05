@@ -499,7 +499,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.15
 
 - The send budget is also remembered when the CUL reports it before its
   firmware version (the usual order on connect; 0.6.14 then stored nothing).
