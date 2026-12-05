@@ -499,6 +499,17 @@ Repository layout:
 
 ## Changelog
 
+### 0.6.14
+
+- Quieter log: the CULFW version, which doubles as a keep-alive every
+  30 seconds, is logged at INFO only when it changes; a failed time sync is a
+  warning (it is retried with the next periodic sync), not an error.
+- The CUL's send budget is remembered per firmware version: after a restart
+  the integration starts with it right away instead of feeling its way up
+  from 900. A different firmware starts from the safe default again.
+- Radiator thermostats in a room with a wall thermostat use its week program
+  for "expected temperature" and the week profile check (they were unknown).
+
 ### 0.6.13
 
 - Documentation moved to the [wiki](https://github.com/thnow/MAX-via-Cul/wiki)

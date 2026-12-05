@@ -700,6 +700,9 @@ class CulMaxCoordinator:
         self._cul_credit_estimate: float = CUL_CREDIT_DEFAULT_MAX / 2
         self._cul_credit_updated_at: float = 0.0
         self._cul_credit_max: float = CUL_CREDIT_DEFAULT_MAX
+        self._culfw_version: str = ""
+        # largest budget seen, per firmware version (persisted)
+        self._cul_budget_memory: dict[str, Any] = {}
         self._cul_credit_known: bool = False
         self._cul_credit_queried_at: float = 0.0
         self._cul_credit_future: asyncio.Future[int] | None = None
@@ -1129,7 +1132,8 @@ class CulMaxCoordinator:
         store, even when the linked room thermostats already have the effective
         schedule. In that case, fall back to the first linked climate peer with
         a stored profile so UI and diagnostics still reflect the active room
-        schedule.
+        schedule. Radiator thermostats without their own profile likewise use
+        the program of their linked wall thermostat.
         """
         source = self._effective_week_profile_source(address)
         return source.week_profile if source is not None else ""
@@ -1141,6 +1145,13 @@ class CulMaxCoordinator:
             return None
         if device.week_profile:
             return device
+        if device.device_type in (DEVICE_HEATING_THERMOSTAT, DEVICE_HEATING_THERMOSTAT_PLUS):
+            # In a room with a wall thermostat the radiators follow its program.
+            for partner_address in device.linked_partners:
+                partner = self.get_device(partner_address)
+                if partner and partner.device_type == DEVICE_WALL_THERMOSTAT and partner.week_profile:
+                    return partner
+            return None
         if device.device_type != DEVICE_WALL_THERMOSTAT:
             return None
         for partner_address in device.linked_partners:
@@ -1864,7 +1875,13 @@ class CulMaxCoordinator:
     async def _handle_line(self, line: str) -> None:
         """Parse and dispatch a received CULFW line."""
         if line.startswith("V"):
-            _LOGGER.info("CULFW version: %s", line)
+            # "V" doubles as keep-alive every 30 s: log only when it changes
+            if line != self._culfw_version:
+                _LOGGER.info("CULFW version: %s", line)
+                self._culfw_version = line
+                self._restore_cul_credit_max()
+            else:
+                _LOGGER.debug("CULFW version: %s", line)
             return
 
         if line == "LOVF":
@@ -5916,10 +5933,11 @@ class CulMaxCoordinator:
             for address in targets:
                 try:
                     await self.async_send_time_information(address)
-                except Exception:
-                    _LOGGER.exception(
-                        "Startup time sync to %s failed",
+                except Exception as err:  # noqa: BLE001 - retried by the periodic sync
+                    _LOGGER.warning(
+                        "Startup time sync to %s failed (%s); retried with the next periodic sync",
                         self._format_device_identity(address),
+                        err,
                     )
                 await asyncio.sleep(self._send_profile.startup_time_sync_device_delay)
         except asyncio.CancelledError:
@@ -5981,8 +5999,12 @@ class CulMaxCoordinator:
         for address in targets:
             try:
                 await self.async_send_time_information(address)
-            except Exception:
-                _LOGGER.exception("Periodic time sync to %s failed", self._format_device_identity(address))
+            except Exception as err:  # noqa: BLE001 - retried with the next periodic sync
+                _LOGGER.warning(
+                    "Periodic time sync to %s failed (%s); retried with the next periodic sync",
+                    self._format_device_identity(address),
+                    err,
+                )
             await asyncio.sleep(0.5)
 
     async def _maybe_sync_time_after_climate_config(self, address: str, *, reason: str) -> None:
@@ -6016,11 +6038,12 @@ class CulMaxCoordinator:
                 self._format_device_identity(normalized),
                 reason,
             )
-        except Exception:
-            _LOGGER.exception(
-                "Follow-up time sync to %s after %s failed",
+        except Exception as err:  # noqa: BLE001 - retried with the next periodic sync
+            _LOGGER.warning(
+                "Follow-up time sync to %s after %s failed (%s); retried with the next periodic sync",
                 self._format_device_identity(normalized),
                 reason,
+                err,
             )
 
     async def async_send_time_information(
@@ -6322,17 +6345,49 @@ class CulMaxCoordinator:
         self._cul_credit_reported_at = now
         self._cul_credit_known = True
         if credit > self._cul_credit_max:
-            _LOGGER.info(
+            remembered = float(self._cul_budget_memory.get("credit_max") or 0)
+            log = _LOGGER.info if credit > max(remembered, CUL_CREDIT_DEFAULT_MAX) * 1.05 else _LOGGER.debug
+            log(
                 "CUL reports %d credit_10ms, more than the assumed maximum %.0f; adopting it",
                 credit,
                 self._cul_credit_max,
             )
             self._cul_credit_max = float(credit)
+            self._remember_cul_credit_max()
         self._update_send_profile()
         future = self._cul_credit_future
         if future is not None and not future.done():
             future.set_result(credit)
         self._notify_cul_status()
+
+    def _remember_cul_credit_max(self) -> None:
+        """Keep the largest budget seen for this firmware across restarts."""
+        if not self._culfw_version:
+            return
+        memory = self._cul_budget_memory
+        if memory.get("firmware") != self._culfw_version:
+            memory.clear()
+            memory["firmware"] = self._culfw_version
+        if self._cul_credit_max > float(memory.get("credit_max") or 0):
+            memory["credit_max"] = round(self._cul_credit_max)
+            self._store.async_delay_save(self._build_storage_data, STORAGE_SAVE_DELAY)
+
+    def _restore_cul_credit_max(self) -> None:
+        """Start with the remembered budget if the CUL runs the same firmware.
+
+        A different firmware (e.g. re-flashed to stock a-culfw) starts from
+        the safe default again.
+        """
+        memory = self._cul_budget_memory
+        remembered = float(memory.get("credit_max") or 0)
+        if memory.get("firmware") != self._culfw_version or remembered <= self._cul_credit_max:
+            return
+        _LOGGER.info(
+            "Using the remembered CUL send budget of %.0f credit_10ms for this firmware",
+            remembered,
+        )
+        self._cul_credit_max = remembered
+        self._update_send_profile()
 
     def _measure_cul_credit_rate(self, now: float, credit: float) -> None:
         """Estimate how fast the CUL regains credit from two consecutive reports.
@@ -7281,6 +7336,9 @@ class CulMaxCoordinator:
             ]
             if restored:
                 self._pending_climate_config[normalized] = restored
+        stored_budget = data.get("cul_budget")
+        if isinstance(stored_budget, dict):
+            self._cul_budget_memory = dict(stored_budget)
         stored_summer = data.get("summer")
         if isinstance(stored_summer, dict):
             self._summer = {**_default_summer_state(), **stored_summer}
@@ -7390,5 +7448,6 @@ class CulMaxCoordinator:
             },
             "vacation": self._vacation,
             "summer": self._summer,
+            "cul_budget": self._cul_budget_memory,
         }
         return data
