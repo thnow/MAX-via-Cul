@@ -499,6 +499,14 @@ Repository layout:
 
 ## Changelog
 
+### Unreleased
+
+- Virtual window contacts no longer repeat a confirmed state every 50 minutes.
+  A thermostat in auto mode treats each "closed" as "window was closed" and
+  returns to its program, so a temporary change (e.g. 21 °C until the next
+  switching point) jumped back after a few minutes. Unconfirmed states are
+  still retried until the thermostat confirms them, also across restarts.
+
 ### 0.6.15
 
 - The send budget is also remembered when the CUL reports it before its

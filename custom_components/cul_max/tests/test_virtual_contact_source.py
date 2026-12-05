@@ -146,3 +146,48 @@ async def test_thermostat_ack_clears_its_own_error(hass, coordinator, fake_cul, 
     await coordinator.async_send_virtual_shutter_contact_state(CONTACT, True)
     assert thermostat.last_send_error == ""
     assert thermostat.last_ack_at
+
+
+async def test_confirmed_state_is_not_repeated(hass, coordinator, fake_cul, contact) -> None:
+    """A repeated 'closed' made the thermostat drop a temporary change (Büro bug)."""
+    await coordinator.async_set_virtual_contact_source(CONTACT, SOURCE)
+    assert contact_states(fake_cul) == [False]
+    # an hour later: the old heartbeat would have sent 'closed' again
+    coordinator._virtual_contact_sent_at[CONTACT] -= 3600
+    coordinator._virtual_contact_refresh_after = 0
+
+    await coordinator._refresh_virtual_contacts()
+    await hass.async_block_till_done()
+
+    assert contact_states(fake_cul) == [False]
+    assert coordinator._build_storage_data()["virtual_contact_delivered"] == {CONTACT: False}
+
+
+async def test_unconfirmed_state_is_still_retried(hass, coordinator, fake_cul, contact) -> None:
+    fake_cul.devices[KIDS].silent = True
+    status = await coordinator.async_set_virtual_contact_source(CONTACT, SOURCE)
+    assert status["confirmed"] is False
+    sent = len(contact_states(fake_cul))
+    fake_cul.devices[KIDS].silent = False
+    coordinator._virtual_contact_sent_at[CONTACT] -= 3600
+    coordinator._virtual_contact_refresh_after = 0
+
+    await coordinator._refresh_virtual_contacts()
+    await wait_for(lambda: coordinator._virtual_contact_delivered.get(CONTACT) is False)
+
+    assert len(contact_states(fake_cul)) > sent
+
+
+async def test_restart_does_not_resend_a_delivered_state(hass, coordinator, fake_cul, contact) -> None:
+    await coordinator.async_set_virtual_contact_source(CONTACT, SOURCE)
+    stored = coordinator._build_storage_data()["virtual_contact_delivered"]
+    # what a fresh start knows: only the stored map, no in-memory send times
+    coordinator._virtual_contact_sent_at.clear()
+    coordinator._virtual_contact_confirmed.clear()
+    coordinator._virtual_contact_delivered = dict(stored)
+    coordinator._virtual_contact_refresh_after = 0
+
+    await coordinator._refresh_virtual_contacts()
+    await hass.async_block_till_done()
+
+    assert contact_states(fake_cul) == [False]

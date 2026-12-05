@@ -176,9 +176,13 @@ AUTO_MODE_TIME_SYNC_FOLLOWUP_DELAY = 12.0
 AUTO_MODE_TIME_SYNC_SKIP_IF_SYNCED_WITHIN = timedelta(hours=6)
 AUTO_MODE_TIME_SYNC_MAX_OFFSET = 120
 # Virtual window contacts behave like real ones: the state goes directly to
-# each linked thermostat, which ACKs it; it is repeated periodically
-# (real contacts report hourly) so a lost telegram cannot leave a thermostat
-# stuck at its window-open temperature.
+# each linked thermostat, which ACKs it; an unconfirmed state is retried with
+# backoff until the thermostat confirms it, so a lost telegram cannot leave a
+# thermostat stuck at its window-open temperature. A confirmed state is NOT
+# repeated: a thermostat in auto mode treats every "closed" as "window was
+# closed" and returns to its program, which wiped temporary changes (real
+# contacts only send their hourly status to the central, not to thermostats).
+# The interval below only caps the retry backoff.
 VIRTUAL_CONTACT_REFRESH_INTERVAL = 50 * 60.0
 VIRTUAL_CONTACT_RETRY_DELAY = 60.0
 VIRTUAL_CONTACT_STARTUP_DELAY = 120.0
@@ -187,7 +191,7 @@ VIRTUAL_CONTACT_STARTUP_DELAY = 120.0
 # for interactive commands) with few repeats. A thermostat that stops
 # answering otherwise burned up to 7 transmissions per attempt at top priority
 # and emptied the send budget for every other device for days.
-VIRTUAL_CONTACT_BACKGROUND_REASONS = ("refresh", "retry")
+VIRTUAL_CONTACT_BACKGROUND_REASONS = ("refresh", "retry", "catch-up")
 VIRTUAL_CONTACT_BACKGROUND_RETRIES = 2
 # A virtual contact can follow a Home Assistant entity (e.g. a Zigbee window
 # sensor). States that count as open / closed; anything else (unavailable,
@@ -718,6 +722,8 @@ class CulMaxCoordinator:
         self._virtual_contact_locks: dict[str, asyncio.Lock] = {}
         self._virtual_contact_sent_at: dict[str, float] = {}
         self._virtual_contact_confirmed: dict[str, bool] = {}
+        # last state each virtual contact's thermostats confirmed (persisted)
+        self._virtual_contact_delivered: dict[str, bool] = {}
         self._virtual_contact_failures: dict[str, int] = {}
         # Contacts with a background heartbeat/retry on its way.
         self._virtual_contact_inflight: set[str] = set()
@@ -4765,6 +4771,9 @@ class CulMaxCoordinator:
         self._virtual_contact_confirmed[normalized] = confirmed
         if confirmed:
             self._virtual_contact_failures.pop(normalized, None)
+            if self._virtual_contact_delivered.get(normalized) != is_open:
+                self._virtual_contact_delivered[normalized] = is_open
+                await self._save_devices()
         else:
             self._virtual_contact_failures[normalized] = (
                 self._virtual_contact_failures.get(normalized, 0) + 1
@@ -4842,12 +4851,14 @@ class CulMaxCoordinator:
             is_open = (device.last_state or {}).get("is_open")
             if is_open is None:
                 continue
+            if self._virtual_contact_delivered.get(device.address) == bool(is_open):
+                # the thermostats have this state: repeating it would reset
+                # a temporary change in auto mode
+                continue
             sent_at = self._virtual_contact_sent_at.get(device.address)
             confirmed = self._virtual_contact_confirmed.get(device.address, False)
             if sent_at is not None:
                 age = now - sent_at
-                if confirmed and age < VIRTUAL_CONTACT_REFRESH_INTERVAL:
-                    continue
                 failures = max(1, self._virtual_contact_failures.get(device.address, 1))
                 retry_delay = min(
                     VIRTUAL_CONTACT_REFRESH_INTERVAL,
@@ -4860,7 +4871,7 @@ class CulMaxCoordinator:
                 continue
             if device.address in self._virtual_contact_inflight:
                 continue
-            reason = "retry" if sent_at is not None and not confirmed else "refresh"
+            reason = "retry" if sent_at is not None and not confirmed else "catch-up"
             # Background priority may wait for send credit: do not hold up the
             # maintenance loop (pending queue, room sensors) meanwhile. The
             # per-contact lock keeps the next round from sending it twice.
@@ -7338,6 +7349,22 @@ class CulMaxCoordinator:
             ]
             if restored:
                 self._pending_climate_config[normalized] = restored
+        stored_delivered = data.get("virtual_contact_delivered")
+        if isinstance(stored_delivered, dict):
+            self._virtual_contact_delivered = {
+                addr.upper(): bool(value) for addr, value in stored_delivered.items()
+            }
+        else:
+            # Upgrade: contacts confirmed before (they were refreshed regularly)
+            # count as delivered, so the first start does not reset overrides.
+            self._virtual_contact_delivered = {
+                addr: bool(device.last_state.get("is_open"))
+                for addr, device in self._devices.items()
+                if device.is_virtual
+                and device.device_type == DEVICE_SHUTTER_CONTACT
+                and device.last_ack_at
+                and device.last_state.get("is_open") is not None
+            }
         stored_budget = data.get("cul_budget")
         if isinstance(stored_budget, dict):
             self._cul_budget_memory = dict(stored_budget)
@@ -7451,5 +7478,6 @@ class CulMaxCoordinator:
             "vacation": self._vacation,
             "summer": self._summer,
             "cul_budget": self._cul_budget_memory,
+            "virtual_contact_delivered": self._virtual_contact_delivered,
         }
         return data
