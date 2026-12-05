@@ -43,6 +43,14 @@ async def test_budget_is_remembered_per_firmware(coordinator) -> None:
     assert coordinator._cul_credit_max == CUL_CREDIT_DEFAULT_MAX
 
 
+async def test_budget_reported_before_version_is_remembered(coordinator) -> None:
+    """On connect the CUL answers 'X' (budget) before 'V' (version)."""
+    coordinator._culfw_version = ""
+    coordinator._handle_credit_report(13750)
+    await coordinator._handle_line(V1)
+    assert coordinator._build_storage_data()["cul_budget"] == {"firmware": V1, "credit_max": 13750}
+
+
 async def test_radiator_follows_wall_thermostat_program(coordinator) -> None:
     wall = "0B0001"
     profile = "4049" * 13 * 7  # any non-empty profile

@@ -1880,6 +1880,8 @@ class CulMaxCoordinator:
                 _LOGGER.info("CULFW version: %s", line)
                 self._culfw_version = line
                 self._restore_cul_credit_max()
+                # the budget may have been reported before the version
+                self._remember_cul_credit_max()
             else:
                 _LOGGER.debug("CULFW version: %s", line)
             return
