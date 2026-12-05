@@ -499,7 +499,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.16
 
 - Virtual window contacts no longer repeat a confirmed state every 50 minutes.
   A thermostat in auto mode treats each "closed" as "window was closed" and
