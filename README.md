@@ -507,7 +507,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.19
 
 The ideas for these three changes come from [eq3_max](https://github.com/ma-schmitz/eq3_max)
 by [ma-schmitz](https://github.com/ma-schmitz), another Home Assistant
