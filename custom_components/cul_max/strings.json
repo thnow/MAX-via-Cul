@@ -1282,6 +1282,9 @@
     "wall_thermostat_boost_only": {
       "message": "Device {address} is a wall thermostat: only boost duration and boost valve position can be set there."
     },
+    "no_display_setting": {
+      "message": "Device {address} is not a wall thermostat (only those can switch their display)."
+    },
     "boost_duration_invalid": {
       "message": "Boost duration {value} is not possible: 0, 5, 10, 15, 20, 25, 30 or 60 minutes."
     },
@@ -1467,6 +1470,13 @@
           "25": "25 min",
           "30": "30 min",
           "60": "60 min"
+        }
+      },
+      "display_temperature": {
+        "name": "Display",
+        "state": {
+          "target": "Target temperature",
+          "actual": "Actual temperature"
         }
       }
     }

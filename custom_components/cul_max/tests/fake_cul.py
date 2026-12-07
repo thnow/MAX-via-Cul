@@ -62,6 +62,7 @@ class FakeDevice:
     address: str
     ignore_next: int = 0  # packets lost on air before the device hears one
     silent: bool = False  # never answers
+    lose_acks: int = 0  # answers lost on air: the device applied the packet
     nack: bool = False  # answers "invalid command/argument"
     lose_from: int | None = None  # stop answering after this many received packets
     drop: set[int] = field(default_factory=set)  # numbers (1-based) of transmissions lost on air
@@ -88,7 +89,7 @@ class FakeDevice:
                 return False
             self.links[partner] = kind
         elif packet.msg_type == MSG_REMOVE_LINK_PARTNER:
-            self.links.pop(payload[0:6].upper(), None)
+            return self.links.pop(payload[0:6].upper(), None) is not None
         return True
 
     def answer(self, packet: SentPacket) -> str | None:
@@ -105,6 +106,9 @@ class FakeDevice:
             return None
         self.received.append(packet)
         ok = not self.nack and self._apply(packet)
+        if self.lose_acks > 0:
+            self.lose_acks -= 1
+            return None
         status = "01" if ok else "81"
         body = f"{packet.counter:02X}0202{self.address}{packet.src}00{status}"
         return f"Z{len(body) // 2:02X}{body}"

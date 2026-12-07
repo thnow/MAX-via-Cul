@@ -507,6 +507,19 @@ Repository layout:
 
 ## Changelog
 
+### Unreleased
+
+The ideas for these three changes come from [eq3_max](https://github.com/ma-schmitz/eq3_max)
+by [ma-schmitz](https://github.com/ma-schmitz), another Home Assistant
+integration for MAX! via CUL – thank you!
+
+- Wall thermostats have a *Display* setting on their device page: show the
+  target or the actual temperature.
+- With a room sensor, a falling temperature is sent in steps of at most 1 °C,
+  so that the thermostat does not take a sharp drop for an open window.
+- Removing a link no longer fails when only the thermostat's answer got lost
+  and it refuses the repeated removal.
+
 ### 0.6.18
 
 - Room vacation: the airplane in the week program card sends only this room on
@@ -862,6 +875,13 @@ Ideas taken over from the fork by
   manual 4.5 °C, preset `none` to leave boost.
 - Debounced storage writes; time-information replies no longer block the
   receive loop.
+
+## Related Projects
+
+- [eq3_max](https://github.com/ma-schmitz/eq3_max) by ma-schmitz: another
+  Home Assistant integration for MAX! devices via a CUL or a flashed Cube, with
+  its own management panel, several radio modules and a migration path from
+  Homegear and FHEM.
 
 ## License
 

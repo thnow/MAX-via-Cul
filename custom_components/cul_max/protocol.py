@@ -1272,6 +1272,26 @@ def build_remove_group_id(
     return f"Zs{packet}\r\n"
 
 
+def build_set_display_actual_temperature(
+    counter: int,
+    own_address: int,
+    dst_address: int,
+    show_actual: bool,
+) -> str:
+    """Build a SetDisplayActualTemperature (0x82) command for a wall thermostat."""
+    inner = (
+        f"{counter & 0xFF:02X}"
+        f"00"
+        f"82"
+        f"{own_address:06X}"
+        f"{dst_address:06X}"
+        f"00"
+        f"{0x04 if show_actual else 0x00:02X}"
+    )
+    length = len(bytes.fromhex(inner))
+    return f"Zs{length:02X}{inner}\r\n"
+
+
 def build_wake_up(counter: int, own_address: int, dst_address: int) -> str:
     """Build a WakeUp (0xF1) command — asks the device to stay awake for a few seconds."""
     inner = (

@@ -5,11 +5,16 @@ from __future__ import annotations
 import pytest
 
 from custom_components.cul_max.const import (
+    DEVICE_WALL_THERMOSTAT,
     MODE_MANUAL,
     MSG_ADD_LINK_PARTNER,
     MSG_REMOVE_LINK_PARTNER,
+    MSG_SET_DISPLAY_ACTUAL_TEMPERATURE,
     MSG_WALL_THERMOSTAT_CONTROL,
 )
+from custom_components.cul_max.coordinator import KnownDevice
+from custom_components.cul_max.errors import CulMaxError
+from custom_components.cul_max.select import CulMaxDisplaySelect
 
 from .conftest import BATH, KIDS, KITCHEN, OWN
 from .fake_cul import DEVICE_TYPE_WALL_THERMOSTAT
@@ -183,3 +188,81 @@ async def test_unreachable_thermostat_keeps_shared_link(coordinator, fake_cul, s
 
     assert wt_of(coordinator, BATH) in ("", FIRST_WT)
     assert fake_cul.devices[BATH].wall_thermostats == [FIRST_WT]
+
+
+def sent_temperatures(fake_cul, address: str) -> list[float]:
+    """Room temperatures a thermostat was sent (9 bits, in tenths)."""
+    out = []
+    for packet in wall_thermostat_controls(fake_cul, address):
+        payload = bytes.fromhex(packet.raw[22:])
+        out.append((((payload[0] & 0x80) << 1) | payload[1]) / 10)
+    return out
+
+
+async def test_sharp_drop_goes_out_in_steps(hass, coordinator, fake_cul, sensors, targets) -> None:
+    """A thermostat would take a sharp drop for an open window."""
+    await coordinator.async_set_external_temperature_sensor(BATH, "sensor.bad")
+    for value in ("19.6", "19.6", "19.6", "23.0"):
+        hass.states.async_set("sensor.bad", value, {"unit_of_measurement": "°C"})
+        await hass.async_block_till_done()
+        coordinator._ext_last[BATH]["at"] -= 3600
+        await coordinator._external_temperature_tick(BATH, reason="test")
+    # down in steps of 1 °C at most, up at once
+    assert sent_temperatures(fake_cul, BATH) == [22.1, 21.1, 20.1, 19.6, 23.0]
+
+
+async def test_unconfirmed_step_is_repeated(hass, coordinator, fake_cul, sensors, targets) -> None:
+    await coordinator.async_set_external_temperature_sensor(BATH, "sensor.bad")
+    hass.states.async_set("sensor.bad", "18.0", {"unit_of_measurement": "°C"})
+    await hass.async_block_till_done()
+    fake_cul.devices[BATH].silent = True
+    for silent in (True, False):
+        fake_cul.devices[BATH].silent = silent
+        coordinator._ext_last[BATH]["at"] -= 3600
+        await coordinator._external_temperature_tick(BATH, reason="test")
+    assert set(sent_temperatures(fake_cul, BATH)[1:]) == {21.1}
+
+
+async def test_lost_answer_to_link_removal_counts_as_done(coordinator, fake_cul, sensors, targets) -> None:
+    await coordinator.async_set_external_temperature_sensor(BATH, "sensor.bad")
+    fake_cul.devices[BATH].lose_acks = 1
+
+    await coordinator.async_set_external_temperature_sensor(BATH, None)
+
+    removals = [p for p in fake_cul.on_air_to(BATH) if p.msg_type == MSG_REMOVE_LINK_PARTNER]
+    assert len(removals) == 2
+    assert wt_of(coordinator, BATH) == ""
+
+
+async def test_link_removal_refused_at_once_is_an_error(coordinator, fake_cul, sensors, targets) -> None:
+    await coordinator.async_set_external_temperature_sensor(BATH, "sensor.bad")
+    fake_cul.devices[BATH].nack = True
+    with pytest.raises(ConnectionError):
+        await coordinator.async_set_external_temperature_sensor(BATH, None)
+    assert coordinator.get_device(BATH).external_sensor == "sensor.bad"
+
+
+async def test_display_of_a_wall_thermostat(coordinator, fake_cul) -> None:
+    wall = "0B0001"
+    fake_cul.add_device(wall)
+    device = coordinator._devices[wall] = KnownDevice(
+        address=wall, device_type=DEVICE_WALL_THERMOSTAT, name="Wand", paired=True
+    )
+    select = CulMaxDisplaySelect(coordinator, device)
+    assert select.current_option is None
+    await select.async_select_option("actual")
+    assert select.current_option == "actual"
+    await select.async_select_option("target")
+    assert select.current_option == "target"
+    sent = [p.raw[22:] for p in fake_cul.on_air_to(wall) if p.msg_type == MSG_SET_DISPLAY_ACTUAL_TEMPERATURE]
+    assert sent == ["04", "00"]
+
+    # messages without the setting do not make it unknown
+    await coordinator._merge_thermostat_state(
+        wall, {"mode": MODE_MANUAL, "display_actual_temperature": None}, keep_missing_measurement=True
+    )
+    assert select.current_option == "target"
+
+    with pytest.raises(CulMaxError) as err:
+        await coordinator.async_set_display_actual_temperature(BATH, True)
+    assert err.value.key == "no_display_setting"

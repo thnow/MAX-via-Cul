@@ -1282,6 +1282,9 @@
     "wall_thermostat_boost_only": {
       "message": "Gerät {address} ist ein Wandthermostat: Dort lassen sich nur Boost-Dauer und Boost-Ventilöffnung einstellen."
     },
+    "no_display_setting": {
+      "message": "Gerät {address} ist kein Wandthermostat (nur dort lässt sich die Anzeige umschalten)."
+    },
     "boost_duration_invalid": {
       "message": "Boost-Dauer {value} ist nicht möglich: 0, 5, 10, 15, 20, 25, 30 oder 60 Minuten."
     },
@@ -1467,6 +1470,13 @@
           "25": "25 min",
           "30": "30 min",
           "60": "60 min"
+        }
+      },
+      "display_temperature": {
+        "name": "Anzeige",
+        "state": {
+          "target": "Soll-Temperatur",
+          "actual": "Ist-Temperatur"
         }
       }
     }

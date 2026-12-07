@@ -1,4 +1,4 @@
-"""Selects: summer mode valve position (CUL device), boost duration (thermostats)."""
+"""Selects: summer mode valve (CUL device), boost duration, display of wall thermostats."""
 from __future__ import annotations
 
 from homeassistant.components.select import SelectEntity
@@ -9,7 +9,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .errors import ha_error
 from . import CulMaxConfigEntry
-from .const import CLIMATE_DEVICE_TYPES, DOMAIN
+from .const import CLIMATE_DEVICE_TYPES, DEVICE_WALL_THERMOSTAT, DOMAIN
 from .coordinator import SUMMER_VALVE_CLOSED, SUMMER_VALVE_OPEN, CulMaxCoordinator, KnownDevice
 from .protocol import BOOST_DURATIONS, MaxMessage
 from .switch import controller_unique_id
@@ -25,7 +25,7 @@ async def async_setup_entry(
     known: set[str] = set()
     for device in coordinator.get_all_devices():
         if device.device_type in CLIMATE_DEVICE_TYPES:
-            entities.append(CulMaxBoostDurationSelect(coordinator, device))
+            entities.extend(_thermostat_selects(coordinator, device))
             known.add(device.address)
 
     @callback
@@ -36,10 +36,17 @@ async def async_setup_entry(
         if device.address in known:
             return
         known.add(device.address)
-        async_add_entities([CulMaxBoostDurationSelect(coordinator, device)])
+        async_add_entities(_thermostat_selects(coordinator, device))
 
     entry.async_on_unload(coordinator.add_global_listener(on_new_device))
     async_add_entities(entities)
+
+
+def _thermostat_selects(coordinator: CulMaxCoordinator, device: KnownDevice) -> list[SelectEntity]:
+    entities: list[SelectEntity] = [CulMaxBoostDurationSelect(coordinator, device)]
+    if device.device_type == DEVICE_WALL_THERMOSTAT:
+        entities.append(CulMaxDisplaySelect(coordinator, device))
+    return entities
 
 
 class CulMaxSummerValveSelect(SelectEntity):
@@ -118,3 +125,48 @@ class CulMaxBoostDurationSelect(SelectEntity):
         except ValueError as err:
             raise ha_error(err) from err
         self.async_write_ha_state()
+
+
+DISPLAY_TARGET = "target"
+DISPLAY_ACTUAL = "actual"
+
+
+class CulMaxDisplaySelect(SelectEntity):
+    """What a wall thermostat shows: target or actual temperature (it reports this)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "display_temperature"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:monitor-dashboard"
+    _attr_options = [DISPLAY_TARGET, DISPLAY_ACTUAL]
+
+    def __init__(self, coordinator: CulMaxCoordinator, device: KnownDevice) -> None:
+        self._coordinator = coordinator
+        self._address = device.address
+        self._attr_unique_id = f"{DOMAIN}_{device.address}_display_temperature"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, device.address)})
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            self._coordinator.add_diagnostic_listener(self._address, self._on_update)
+        )
+
+    @callback
+    def _on_update(self) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def current_option(self) -> str | None:
+        device = self._coordinator.get_device(self._address)
+        shown = (device.last_state if device else {}).get("display_actual_temperature")
+        if shown is None:
+            return None
+        return DISPLAY_ACTUAL if shown else DISPLAY_TARGET
+
+    async def async_select_option(self, option: str) -> None:
+        try:
+            await self._coordinator.async_set_display_actual_temperature(
+                self._address, option == DISPLAY_ACTUAL
+            )
+        except (ValueError, ConnectionError) as err:
+            raise ha_error(err) from err

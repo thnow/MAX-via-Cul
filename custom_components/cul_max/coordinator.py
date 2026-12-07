@@ -45,6 +45,7 @@ from .const import (
     MODE_AUTO,
     MODE_MANUAL,
     MODE_VACATION,
+    MSG_REMOVE_LINK_PARTNER,
     MODE_BOOST,
     MSG_PAIR_PING,
     MSG_ACK,
@@ -86,6 +87,7 @@ from .protocol import (
     build_time_information,
     build_remove_group_id,
     build_remove_link_partner,
+    build_set_display_actual_temperature,
     build_set_group_id,
     build_set_temperature,
     build_shutter_contact_state,
@@ -220,6 +222,9 @@ VACATION_RETRY_DELAY = 120.0
 # older than this as stale.
 EXTERNAL_TEMP_SENSOR_MAX_AGE = timedelta(hours=8)
 EXTERNAL_TEMP_RETRY_DELAY = 60.0
+# A thermostat takes a sharp drop between two telegrams for an open window, so
+# a falling room temperature goes out in steps.
+EXTERNAL_TEMP_MAX_DROP = 1.0
 EXTERNAL_TEMP_HEARTBEAT = {"standard": 20 * 60.0, "extended": 8 * 60.0}
 EXTERNAL_TEMP_MIN_INTERVAL = {"standard": 5 * 60.0, "extended": 3 * 60.0}
 EXTERNAL_TEMP_TARGET_MIN_INTERVAL = 10.0
@@ -1789,6 +1794,7 @@ class CulMaxCoordinator:
                 raise
 
         last_error: Exception | None = None
+        unanswered = False  # an earlier attempt went on air without an answer
         lovf_resends = 0
         attempt = 0
         while attempt < request.retries + 1:
@@ -1831,6 +1837,7 @@ class CulMaxCoordinator:
                 return ack
             except TimeoutError as err:
                 last_error = err
+                unanswered = True
                 if not future.done():
                     future.cancel()
                 self._pending_ack = None
@@ -1853,6 +1860,17 @@ class CulMaxCoordinator:
                 continue
             except DeviceNackError as err:
                 self._pending_ack = None
+                if unanswered and int(request.cmd[8:10], 16) == MSG_REMOVE_LINK_PARTNER:
+                    # Only the answer to the first attempt got lost: the link
+                    # is gone, so the device refuses to remove it again.
+                    _LOGGER.info("%s: already done by an earlier attempt", request.description)
+                    if request.device_address:
+                        await self._mark_command_success(
+                            request.device_address,
+                            retries=attempt - 1,
+                            ack_at=datetime.now(UTC).isoformat(),
+                        )
+                    return None
                 _LOGGER.warning("Device rejected %s: %s", request.description, err)
                 if request.device_address:
                     await self._mark_command_error(
@@ -2469,6 +2487,10 @@ class CulMaxCoordinator:
                     due = age >= EXTERNAL_TEMP_HEARTBEAT.get(profile, 1200.0)
                 if not due:
                     return
+            # last value the thermostat confirmed
+            reference = last.get("reference") if last is not None else None
+            if reference is not None:
+                measured = max(measured, round(reference - EXTERNAL_TEMP_MAX_DROP, 1))
             counter = self._next_counter()
             cmd = build_wall_thermostat_control(
                 counter,
@@ -2503,6 +2525,7 @@ class CulMaxCoordinator:
                 "measured": measured,
                 "desired": desired,
                 "confirmed": confirmed,
+                "reference": measured if confirmed else reference,
             }
             self._notify_week_profile_updated(device.address)
 
@@ -4102,6 +4125,31 @@ class CulMaxCoordinator:
         await self._save_devices()
         self._notify_diagnostics_updated(normalized)
         return values
+
+    async def async_set_display_actual_temperature(self, address: str, show_actual: bool) -> None:
+        """Let a wall thermostat show the actual or the target temperature."""
+        normalized = address.upper()
+        device = self.get_device(normalized)
+        if device is None:
+            raise CulMaxError("unknown_device", address=address)
+        if device.device_type != DEVICE_WALL_THERMOSTAT:
+            raise CulMaxError("no_display_setting", address=normalized)
+        self._require_paired_for_write(normalized)
+        counter = self._next_counter()
+        description = f"SetDisplayActualTemperature {'actual' if show_actual else 'target'}"
+        await self._set_last_command(normalized, description)
+        await self._send_command(
+            build_set_display_actual_temperature(
+                counter, self.own_address, int(normalized, 16), show_actual
+            ),
+            expected_src=normalized,
+            device_address=normalized,
+            counter=counter,
+            description=f"{description} → {self.format_device_label(normalized)}",
+            retries=self._send_profile.config_retries,
+            timeout=CONFIG_ACK_TIMEOUT,
+        )
+        await self._update_device_state(normalized, {"display_actual_temperature": show_actual})
 
     async def async_set_comfort_temperature(self, address: str, temperature: float) -> None:
         """Write the comfort/day temperature into one thermostat."""
@@ -7363,6 +7411,9 @@ class CulMaxCoordinator:
             for key in ("measured_temperature", "heater_temperature"):
                 if update.get(key) is None:
                     update.pop(key, None)
+        if update.get("display_actual_temperature") is None:
+            # only some messages of a wall thermostat carry it
+            update.pop("display_actual_temperature", None)
         mode = update.get("mode")
         if mode is not None:
             if mode != MODE_VACATION:
