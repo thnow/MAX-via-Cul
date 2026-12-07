@@ -507,7 +507,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.18
 
 - Room vacation: the airplane in the week program card sends only this room on
   vacation, with its own temperature and return time; afterwards the week
