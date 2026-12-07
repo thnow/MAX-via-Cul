@@ -1,4 +1,4 @@
-"""Selects: summer mode valve position (CUL device), boost duration (radiator thermostats)."""
+"""Selects: summer mode valve position (CUL device), boost duration (thermostats)."""
 from __future__ import annotations
 
 from homeassistant.components.select import SelectEntity
@@ -9,7 +9,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .errors import ha_error
 from . import CulMaxConfigEntry
-from .const import DEVICE_HEATING_THERMOSTAT, DEVICE_HEATING_THERMOSTAT_PLUS, DOMAIN
+from .const import CLIMATE_DEVICE_TYPES, DOMAIN
 from .coordinator import SUMMER_VALVE_CLOSED, SUMMER_VALVE_OPEN, CulMaxCoordinator, KnownDevice
 from .protocol import BOOST_DURATIONS, MaxMessage
 from .switch import controller_unique_id
@@ -24,14 +24,14 @@ async def async_setup_entry(
     entities: list[SelectEntity] = [CulMaxSummerValveSelect(coordinator)]
     known: set[str] = set()
     for device in coordinator.get_all_devices():
-        if device.device_type in HEATING_THERMOSTAT_TYPES:
+        if device.device_type in CLIMATE_DEVICE_TYPES:
             entities.append(CulMaxBoostDurationSelect(coordinator, device))
             known.add(device.address)
 
     @callback
     def on_new_device(msg: MaxMessage, decoded: object) -> None:
         device = coordinator.get_device(msg.src_hex)
-        if device is None or device.device_type not in HEATING_THERMOSTAT_TYPES:
+        if device is None or device.device_type not in CLIMATE_DEVICE_TYPES:
             return
         if device.address in known:
             return
@@ -40,9 +40,6 @@ async def async_setup_entry(
 
     entry.async_on_unload(coordinator.add_global_listener(on_new_device))
     async_add_entities(entities)
-
-
-HEATING_THERMOSTAT_TYPES = (DEVICE_HEATING_THERMOSTAT, DEVICE_HEATING_THERMOSTAT_PLUS)
 
 
 class CulMaxSummerValveSelect(SelectEntity):
@@ -82,7 +79,9 @@ class CulMaxSummerValveSelect(SelectEntity):
 class CulMaxBoostDurationSelect(SelectEntity):
     """How long the boost button opens the valve (ConfigValve).
 
-    Unknown until set here: the thermostat cannot report its value.
+    Unknown until set here: the thermostat cannot report its value. A wall
+    thermostat has its own value for its countdown, independent of the
+    radiator thermostats in the room.
     """
 
     _attr_has_entity_name = True

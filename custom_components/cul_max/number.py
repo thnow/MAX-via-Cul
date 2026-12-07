@@ -19,14 +19,10 @@ from .errors import ha_error
 from . import CulMaxConfigEntry
 from .const import (
     CLIMATE_DEVICE_TYPES,
-    DEVICE_HEATING_THERMOSTAT,
-    DEVICE_HEATING_THERMOSTAT_PLUS,
     DOMAIN,
 )
 from .coordinator import CulMaxCoordinator, KnownDevice
 from .protocol import MaxMessage
-
-HEATING_THERMOSTAT_TYPES = (DEVICE_HEATING_THERMOSTAT, DEVICE_HEATING_THERMOSTAT_PLUS)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -35,8 +31,6 @@ class CulMaxNumberDescription(NumberEntityDescription):
 
     getter: Callable[[KnownDevice], float | None]
     setter: Callable[[CulMaxCoordinator, str, float], object]
-    # Only radiator thermostats (valve settings), not wall thermostats.
-    heating_only: bool = False
 
 
 NUMBER_TYPES: tuple[CulMaxNumberDescription, ...] = (
@@ -102,15 +96,8 @@ NUMBER_TYPES: tuple[CulMaxNumberDescription, ...] = (
         setter=lambda coordinator, address, value: coordinator.async_set_valve_config(
             address, boost_valve_position=int(value)
         ),
-        heating_only=True,
     ),
 )
-
-
-def _applies(description: CulMaxNumberDescription, device: KnownDevice) -> bool:
-    if description.heating_only:
-        return device.device_type in HEATING_THERMOSTAT_TYPES
-    return device.device_type in CLIMATE_DEVICE_TYPES
 
 
 async def async_setup_entry(
@@ -127,8 +114,6 @@ async def async_setup_entry(
         if device.device_type not in CLIMATE_DEVICE_TYPES:
             continue
         for description in NUMBER_TYPES:
-            if not _applies(description, device):
-                continue
             entity = CulMaxConfigNumber(coordinator, device, description)
             entities.append(entity)
             known_ids.add(entity.unique_id)
@@ -140,8 +125,6 @@ async def async_setup_entry(
             return
         new_entities: list[NumberEntity] = []
         for description in NUMBER_TYPES:
-            if not _applies(description, device):
-                continue
             entity = CulMaxConfigNumber(coordinator, device, description)
             if entity.unique_id in known_ids:
                 continue

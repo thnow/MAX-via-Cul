@@ -319,11 +319,11 @@ class CulMaxClimate(ClimateEntity):
             "window_open_temperature": self._device.window_open_temperature,
             "window_open_duration_min": self._device.window_open_duration,
             "measurement_offset": self._device.measurement_offset,
+            # None = never written here; the device keeps its own value
+            "boost_duration_min": self._device.boost_duration,
+            "boost_valve_position": self._device.boost_valve_position,
             **(
                 {
-                    # None = never written here; the device keeps its own value
-                    "boost_duration_min": self._device.boost_duration,
-                    "boost_valve_position": self._device.boost_valve_position,
                     "decalcification_day": (
                         MAX_DAY_NAMES[self._device.decalcification_day]
                         if self._device.decalcification_day is not None

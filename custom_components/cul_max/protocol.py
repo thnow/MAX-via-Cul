@@ -1153,7 +1153,7 @@ def build_config_valve(
     max_valve_setting: int,
     valve_offset: int,
 ) -> str:
-    """Build a ConfigValve (0x12) command for a radiator thermostat.
+    """Build a ConfigValve (0x12) command for a thermostat.
 
     byte 0: boost duration index (bits 7-5) | boost valve position / 5
     byte 1: decalcification day (bits 7-5, 0 = Sat) | hour

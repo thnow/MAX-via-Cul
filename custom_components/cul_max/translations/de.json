@@ -932,11 +932,11 @@
     },
     "set_valve_config": {
       "name": "Boost- und Ventileinstellungen",
-      "description": "Schreibt Boost-Dauer und -Ventilöffnung, Entkalkungszeitpunkt und Ventilgrenzen in ein Heizkörperthermostat. Nicht angegebene Werte behalten den zuletzt hier gesetzten Wert (sonst die Werkseinstellung).",
+      "description": "Schreibt Boost-Dauer und -Ventilöffnung, Entkalkungszeitpunkt und Ventilgrenzen in ein Heizkörperthermostat. Wandthermostate nehmen nur die Boost-Werte an. Nicht angegebene Werte behalten den zuletzt hier gesetzten Wert (sonst die Werkseinstellung).",
       "fields": {
         "entity_id": {
           "name": "Thermostat",
-          "description": "MAX!-Climate-Entity des Heizkörperthermostats"
+          "description": "MAX!-Climate-Entity des Thermostats"
         },
         "address": {
           "name": "Adresse",
@@ -1230,7 +1230,10 @@
       "message": "{entity} kann nicht gefolgt werden: bitte einen binary_sensor oder input_boolean wählen."
     },
     "no_valve_config": {
-      "message": "Gerät {address} ist kein Heizkörperthermostat (Boost- und Ventileinstellungen gibt es nur dort)."
+      "message": "Gerät {address} ist kein Thermostat (Boost- und Ventileinstellungen gibt es nur dort)."
+    },
+    "wall_thermostat_boost_only": {
+      "message": "Gerät {address} ist ein Wandthermostat: Dort lassen sich nur Boost-Dauer und Boost-Ventilöffnung einstellen."
     },
     "boost_duration_invalid": {
       "message": "Boost-Dauer {value} ist nicht möglich: 0, 5, 10, 15, 20, 25, 30 oder 60 Minuten."

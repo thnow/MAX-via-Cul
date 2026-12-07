@@ -932,11 +932,11 @@
     },
     "set_valve_config": {
       "name": "Boost and valve settings",
-      "description": "Writes boost duration and valve position, decalcification time and valve limits into a radiator thermostat. Values left out keep what was last set here (otherwise the factory setting).",
+      "description": "Writes boost duration and valve position, decalcification time and valve limits into a radiator thermostat. Wall thermostats only take the boost values. Values left out keep what was last set here (otherwise the factory setting).",
       "fields": {
         "entity_id": {
           "name": "Thermostat",
-          "description": "MAX! climate entity of the radiator thermostat"
+          "description": "MAX! climate entity of the thermostat"
         },
         "address": {
           "name": "Address",
@@ -1230,7 +1230,10 @@
       "message": "{entity} cannot be followed: please choose a binary_sensor or input_boolean."
     },
     "no_valve_config": {
-      "message": "Device {address} is not a radiator thermostat (boost and valve settings only exist there)."
+      "message": "Device {address} is not a thermostat (boost and valve settings only exist there)."
+    },
+    "wall_thermostat_boost_only": {
+      "message": "Device {address} is a wall thermostat: only boost duration and boost valve position can be set there."
     },
     "boost_duration_invalid": {
       "message": "Boost duration {value} is not possible: 0, 5, 10, 15, 20, 25, 30 or 60 minutes."

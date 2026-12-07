@@ -30,8 +30,8 @@ itself, fully local.
 - `climate` entities for heating and wall thermostats
 - Week profile editing with draft, save and discard workflow
 - Comfort, eco, window-open and measurement-offset configuration entities
-- Boost duration and boost valve position per radiator thermostat, plus
-  decalcification time and valve limits
+- Boost duration and boost valve position per thermostat, plus decalcification
+  time and valve limits of radiator thermostats
 - Real MAX! group IDs and link partners written to the devices
 - Virtual MAX! shutter contacts for external sensors such as Zigbee, Matter or IKEA
 - Services for room association, topology export/import and repair workflows
@@ -237,9 +237,11 @@ integration then acts as a wall thermostat for that room. Details in the
 
 ### Boost duration per thermostat
 
-Each radiator thermostat has a *Boost duration* (0, 5, 10, 15, 20, 25, 30 or
+Each thermostat has a *Boost duration* (0, 5, 10, 15, 20, 25, 30 or
 60 minutes) and a *Boost valve position* (0–100 %) on its device page, e.g.
-15 minutes for a large living room and 5 for a small bedroom. Decalcification
+15 minutes for a large living room and 5 for a small bedroom. A wall
+thermostat counts down its own boost duration: set the same value there as on
+the radiator thermostats of the room. Decalcification
 time and valve limits are set with `cul_max.set_valve_config`. The thermostat
 cannot report these values, so they show as unknown until set here; the first
 write sends the factory settings for the rest. Details in the
@@ -498,6 +500,12 @@ Repository layout:
 - no generated Python caches committed
 
 ## Changelog
+
+### Unreleased
+
+- Boost duration and boost valve position can also be set for wall
+  thermostats. Until now a wall thermostat always counted down its own 5
+  minutes, even when the radiator thermostats were set to a longer boost (#9).
 
 ### 0.6.16
 

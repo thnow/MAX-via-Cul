@@ -47,11 +47,11 @@ set_device_name:
 set_valve_config:
   name: Boost and valve settings
   description: Writes boost duration and valve position, decalcification time and valve limits into a radiator
-    thermostat. Values left out keep what was last set here (otherwise the factory setting).
+    thermostat. Wall thermostats only take the boost values. Values left out keep what was last set here (otherwise the factory setting).
   fields:
     entity_id:
       name: Thermostat
-      description: MAX! climate entity of the radiator thermostat
+      description: MAX! climate entity of the thermostat
       selector:
         entity:
           filter:

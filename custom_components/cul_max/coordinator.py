@@ -240,6 +240,9 @@ VALVE_CONFIG_KEYS = (
     "max_valve_setting",
     "valve_offset",
 )
+# Wall thermostats have their own boost settings (they run their own
+# countdown), but no valve.
+BOOST_CONFIG_KEYS = ("boost_duration", "boost_valve_position")
 
 # Telegram types a device sends to its central (not to link partners).
 FOREIGN_CENTRAL_MSG_TYPES = {0x00, 0x02, 0x03, 0x30, 0x50, 0x60, 0x70}
@@ -325,7 +328,7 @@ class KnownDevice:
     # Virtual window contacts only: HA entity whose open/closed state the
     # contact follows; empty = driven by send_virtual_shutter_contact_state.
     source_entity: str = ""
-    # ConfigValve (radiator thermostats). Devices cannot report these, so
+    # ConfigValve (wall thermostats: only the boost values). Devices cannot report these, so
     # None = never written by this integration (the device keeps whatever it
     # had, e.g. from the MAX! Cube software).
     boost_duration: int | None = None
@@ -3712,13 +3715,17 @@ class CulMaxCoordinator:
         All six values travel in one telegram. Values not given keep what
         this integration last wrote, otherwise the factory setting (the
         device cannot report its current ones).
+
+        A wall thermostat takes the same telegram (as in FHEM), but only its
+        boost values mean something: they set its own boost countdown.
         """
         normalized = address.upper()
         device = self.get_device(normalized)
         if device is None:
             raise CulMaxError("unknown_device", address=address)
-        if device.device_type not in (DEVICE_HEATING_THERMOSTAT, DEVICE_HEATING_THERMOSTAT_PLUS):
+        if device.device_type not in CLIMATE_DEVICE_TYPES:
             raise CulMaxError("no_valve_config", address=normalized)
+        is_wall = device.device_type == DEVICE_WALL_THERMOSTAT
         self._require_paired_for_write(normalized)
         given = {
             "boost_duration": boost_duration,
@@ -3728,6 +3735,8 @@ class CulMaxCoordinator:
             "max_valve_setting": max_valve_setting,
             "valve_offset": valve_offset,
         }
+        if is_wall and any(given[key] is not None for key in VALVE_CONFIG_KEYS if key not in BOOST_CONFIG_KEYS):
+            raise CulMaxError("wall_thermostat_boost_only", address=normalized)
         values: dict[str, int] = {}
         for key in VALVE_CONFIG_KEYS:
             value = given[key]
@@ -3749,11 +3758,12 @@ class CulMaxCoordinator:
         counter = self._next_counter()
         cmd = build_config_valve(counter, self.own_address, int(normalized, 16), **values)
         label = self.format_device_label(normalized)
-        summary = (
-            f"boost={values['boost_duration']}min/{values['boost_valve_position']}%, "
-            f"decalc={values['decalcification_day']}@{values['decalcification_hour']:02d}h, "
-            f"max_valve={values['max_valve_setting']}%, offset={values['valve_offset']}%"
-        )
+        summary = f"boost={values['boost_duration']}min/{values['boost_valve_position']}%"
+        if not is_wall:
+            summary += (
+                f", decalc={values['decalcification_day']}@{values['decalcification_hour']:02d}h, "
+                f"max_valve={values['max_valve_setting']}%, offset={values['valve_offset']}%"
+            )
         _LOGGER.info("ConfigValve → %s: %s", label, summary)
         await self._set_last_command(normalized, f"ConfigValve {summary}")
         await self._send_command(
@@ -3765,6 +3775,8 @@ class CulMaxCoordinator:
             retries=self._send_profile.config_retries,
             timeout=CONFIG_ACK_TIMEOUT,
         )
+        if is_wall:
+            values = {key: values[key] for key in BOOST_CONFIG_KEYS}
         for key, value in values.items():
             setattr(device, key, value)
         await self._save_devices()

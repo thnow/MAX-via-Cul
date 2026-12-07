@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.cul_max.const import DEVICE_WALL_THERMOSTAT, MSG_CONFIG_VALVE
+from custom_components.cul_max.const import DEVICE_SHUTTER_CONTACT, DEVICE_WALL_THERMOSTAT, MSG_CONFIG_VALVE
 from custom_components.cul_max.coordinator import KnownDevice
 from custom_components.cul_max.errors import CulMaxError
 from custom_components.cul_max.protocol import build_config_valve
@@ -75,9 +75,26 @@ async def test_values_are_stored_only_after_ack(coordinator, fake_cul) -> None:
     assert coordinator.get_device(KIDS).boost_duration is None
 
 
-async def test_rejects_wall_thermostat_and_bad_values(coordinator) -> None:
-    coordinator._devices[WALL] = KnownDevice(
+async def test_wall_thermostat_takes_only_boost_values(coordinator, fake_cul) -> None:
+    fake_cul.add_device(WALL)
+    device = coordinator._devices[WALL] = KnownDevice(
         address=WALL, device_type=DEVICE_WALL_THERMOSTAT, name="Wand", paired=True
+    )
+    values = await coordinator.async_set_valve_config(WALL, boost_duration=15)
+    sent = [p.raw[22:] for p in fake_cul.on_air_to(WALL) if p.msg_type == MSG_CONFIG_VALVE]
+    assert sent == ["700CFF00"]
+    assert values == {"boost_duration": 15, "boost_valve_position": 80}
+    assert (device.boost_duration, device.boost_valve_position) == (15, 80)
+    assert device.decalcification_day is None  # a wall thermostat has no valve
+
+    with pytest.raises(CulMaxError) as err:
+        await coordinator.async_set_valve_config(WALL, max_valve_setting=50)
+    assert err.value.key == "wall_thermostat_boost_only"
+
+
+async def test_rejects_contacts_and_bad_values(coordinator) -> None:
+    coordinator._devices[WALL] = KnownDevice(
+        address=WALL, device_type=DEVICE_SHUTTER_CONTACT, name="Fenster", paired=True
     )
     with pytest.raises(CulMaxError) as err:
         await coordinator.async_set_valve_config(WALL, boost_duration=15)
