@@ -501,7 +501,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.17
 
 - Boost duration and boost valve position can also be set for wall
   thermostats. Until now a wall thermostat always counted down its own 5
