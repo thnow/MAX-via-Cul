@@ -44,6 +44,8 @@ itself, fully local.
 - Vacation mode: whole flat (or selected rooms) to e.g. 16 °C until your
   return; the thermostats switch back to their program on their own, with
   optional preheating and restore of manual settings
+- Room vacation: lower a single room until a date, right in its week program
+  card
 - Fast, confirmed commands: the CUL's real send budget, prioritized queue and
   device acknowledgements; detection of devices still paired with an old Cube
 - Dashboard cards for pairing (name, area and room links in one step), the
@@ -269,6 +271,10 @@ confirms the command and returns to its week program at the return time by
 itself; switching it off ends the vacation early. For automations use
 `cul_max.start_vacation` / `cul_max.end_vacation`.
 
+Only one room is unused for a while? Tap the airplane in its week program card
+and enter return and temperature
+([room vacation](https://github.com/thnow/MAX-via-Cul/wiki/Vacation-Mode#room-vacation)).
+
 ### Switch the heating off for the summer
 
 When the heating season is over, open *Sommermodus …* at the bottom of the
@@ -379,7 +385,7 @@ Most people only need the cards; the services are for automations and repairs.
 | Rooms and links | `create_room_association`, `delete_room_association`, `rebuild_room_association`, `associate_devices`, `deassociate_devices`, `set_group_id`, `remove_group_id`, `add_link_partner`, `remove_link_partner` |
 | Room sensor | `set_external_temperature_sensor` |
 | Virtual window contacts | `create_virtual_shutter_contact`, `set_virtual_contact_source`, `send_virtual_shutter_contact_state`, `delete_virtual_device` |
-| Vacation and summer | `start_vacation`, `end_vacation`, `start_summer`, `end_summer` |
+| Vacation and summer | `start_vacation`, `end_vacation`, `start_room_vacation`, `end_room_vacation`, `start_summer`, `end_summer` |
 | Maintenance | `sync_time`, `wake_thermostats`, `export_topology`, `import_topology` |
 
 All services live in the `cul_max` domain (e.g. `cul_max.start_vacation`).
@@ -500,6 +506,14 @@ Repository layout:
 - no generated Python caches committed
 
 ## Changelog
+
+### Unreleased
+
+- Room vacation: the airplane in the week program card sends only this room on
+  vacation, with its own temperature and return time; afterwards the week
+  program runs again by itself. Independent of other rooms and of the vacation
+  mode for the whole house. For automations: `cul_max.start_room_vacation` and
+  `cul_max.end_room_vacation`.
 
 ### 0.6.17
 

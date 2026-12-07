@@ -311,6 +311,7 @@ class CulMaxClimate(ClimateEntity):
             "mode_detail": MODE_NAMES.get(self._raw_mode(), self._raw_mode()),
             "mode_is_temporary": self._raw_mode() == MODE_VACATION,
             "summer_mode": self._coordinator.summer_valve_for(self._address),
+            "room_vacation": self._room_vacation_attribute(),
             "expected_week_profile_temperature": self._coordinator.get_expected_week_profile_temperature(self._address),
             "group_id": self._device.group_id,
             "linked_partners": self._device.linked_partners,
@@ -384,6 +385,13 @@ class CulMaxClimate(ClimateEntity):
             if self._state.boost_duration is not None:
                 attrs["boost_duration_min"] = self._state.boost_duration
         return attrs
+
+    def _room_vacation_attribute(self) -> dict[str, Any] | None:
+        """Own vacation of this room (not the one of the whole house)."""
+        record = self._coordinator.room_vacation_for(self._address)
+        if record is None:
+            return None
+        return {key: record.get(key) for key in ("temperature", "end", "device_end", "status")}
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         temperature = kwargs.get(ATTR_TEMPERATURE)

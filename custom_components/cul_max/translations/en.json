@@ -832,6 +832,50 @@
         }
       }
     },
+    "start_room_vacation": {
+      "name": "Start room vacation",
+      "description": "Lowers one or more rooms until the return time, independent of other rooms and of the vacation mode for the whole house. The thermostats return to their week program by themselves. Linked thermostats of the room are included.",
+      "fields": {
+        "end": {
+          "name": "Return",
+          "description": "Date and time of the return (30-minute resolution)"
+        },
+        "temperature": {
+          "name": "Temperature",
+          "description": "Temperature while away (empty = temperature of the vacation mode)"
+        },
+        "entity_ids": {
+          "name": "Thermostats",
+          "description": "MAX! thermostats of the room"
+        },
+        "areas": {
+          "name": "Areas",
+          "description": "Alternatively all thermostats in these areas"
+        },
+        "gateway": {
+          "name": "Gateway",
+          "description": "Only needed with several CULs – which gateway is meant"
+        }
+      }
+    },
+    "end_room_vacation": {
+      "name": "End room vacation",
+      "description": "Ends the vacation of a room early. The thermostats go back to their week program or their previous manual state; if the whole house is still on vacation, they join it.",
+      "fields": {
+        "entity_ids": {
+          "name": "Thermostats",
+          "description": "MAX! thermostats of the room"
+        },
+        "areas": {
+          "name": "Areas",
+          "description": "Alternatively all thermostats in these areas"
+        },
+        "gateway": {
+          "name": "Gateway",
+          "description": "Only needed with several CULs – which gateway is meant"
+        }
+      }
+    },
     "start_summer": {
       "name": "Start summer mode",
       "description": "Heating season over: all MAX! thermostats go to off (valve closed) or on (valve fully open) until summer mode is ended.",
@@ -1012,6 +1056,9 @@
     },
     "vacation_blocks_summer": {
       "message": "Please end the vacation mode first."
+    },
+    "room_vacation_blocks_summer": {
+      "message": "Please end the room vacation first: {devices}."
     },
     "vacation_end_missing": {
       "message": "Please set the vacation end (return) first."

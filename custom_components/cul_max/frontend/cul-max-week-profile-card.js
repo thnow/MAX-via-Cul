@@ -146,6 +146,13 @@ const W_TEXT = {
     titleLabel: "Titel",
     showCurrent: "Ist-Temperatur anzeigen",
     allowEdit: "Bearbeiten in der Karte erlauben",
+    roomVacation: "Raum in Urlaub schicken",
+    roomVacationActive: (until, temp) => `Raum im Urlaub${until} – ${temp}`,
+    roomVacationNote: "Nur dieser Raum. Danach läuft von selbst wieder das Wochenprogramm.",
+    roomReturn: "Rückkehr",
+    roomEnd: "Beenden",
+    roomStart: "Starten",
+    roomBadEnd: "Bitte Datum und Uhrzeit (hh:mm) in der Zukunft angeben.",
   },
   en: {
     off: "Off",
@@ -234,6 +241,13 @@ const W_TEXT = {
     titleLabel: "Title",
     showCurrent: "Show current temperature",
     allowEdit: "Allow editing in the card",
+    roomVacation: "Send room on vacation",
+    roomVacationActive: (until, temp) => `Room on vacation${until} – ${temp}`,
+    roomVacationNote: "Only this room. Afterwards the week program runs again by itself.",
+    roomReturn: "Return",
+    roomEnd: "End",
+    roomStart: "Start",
+    roomBadEnd: "Please enter a date and time (hh:mm) in the future.",
   },
 };
 /** Texts of the current language; missing entries fall back to English. */
@@ -377,6 +391,7 @@ class CulMaxWeekProfileCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._editing = null; // { day, segments, copyTo:Set, busy, error }
     this._sensorEdit = null; // { value, busy, error }
+    this._room = null; // open room vacation form { day, time, temp, busy, error }
     this._lastStateObj = null;
   }
 
@@ -518,7 +533,9 @@ class CulMaxWeekProfileCard extends HTMLElement {
       });
     }
     const scheduleOff = attrs.week_profile_source !== undefined || attrs.week_profile_monday !== undefined;
-    if (mode === "vacation") {
+    if (attrs.room_vacation) {
+      // one line for the whole card, see _roomVacationStatusHtml
+    } else if (mode === "vacation") {
       const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})/.exec(attrs.until || "");
       const until = m ? WT().vacationUntil(m[3], m[2], m[4]) : "";
       items.push({
@@ -574,6 +591,8 @@ class CulMaxWeekProfileCard extends HTMLElement {
 
   /** Re-render after an external change (state update, timer). */
   _refresh() {
+    // do not close a date picker or keyboard while the vacation form is filled in
+    if (this._room && this.shadowRoot.activeElement?.closest?.(".rv")) return;
     // keep values typed into the editor but not yet committed
     if (this._editing && !this._editing.busy && this.shadowRoot.querySelector(".editor")) {
       this._readEditorInputs();
@@ -655,7 +674,8 @@ class CulMaxWeekProfileCard extends HTMLElement {
       return strings.some((str) => str !== strings[0]);
     });
 
-    const next = hasProfile ? this._nextSwitch(attrs, now) : null;
+    const away = allAttrs.some((a) => a.mode_detail === "vacation");
+    const next = hasProfile && !away ? this._nextSwitch(attrs, now) : null;
     const statusItems = stateObjs.flatMap((st, idx) => this._statusItems(st, multi ? shortNames[idx] : ""));
     if (unknownDays.length) {
       const which =
@@ -743,6 +763,7 @@ class CulMaxWeekProfileCard extends HTMLElement {
                 multi ? stateObjs.map((st) => st.attributes.friendly_name).join(" · ") : attrs.friendly_name || ""
               )}</div>
             </div>
+            ${this._roomVacationButtonHtml(stateObjs)}
             <div class="more-wrap">
               <ha-icon-button class="more" label="${WT().details}"><ha-icon icon="mdi:dots-vertical"></ha-icon></ha-icon-button>
               ${
@@ -759,8 +780,10 @@ class CulMaxWeekProfileCard extends HTMLElement {
               }
             </div>
           </div>
+          ${this._roomVacationFormHtml()}
           ${chipsHtml}
           ${quickHtml || (next ? `<div class="next"><ha-icon icon="mdi:clock-outline"></ha-icon>${WT().nextSwitch(next)}</div>` : "")}
+          ${this._roomVacationStatusHtml(stateObjs)}
           ${status}
           ${this._sensorRowHtml(stateObjs, shortNames)}
           <div class="axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
@@ -771,6 +794,128 @@ class CulMaxWeekProfileCard extends HTMLElement {
       ${this._styles()}`;
 
     this._bindEvents(editable);
+  }
+
+  _canRoomVacation(stateObjs) {
+    return (
+      this._config.editable !== false &&
+      this._config.room_vacation !== false &&
+      stateObjs.every((st) => st.attributes.room_vacation !== undefined && !st.attributes.summer_mode)
+    );
+  }
+
+  /** Small airplane in the header; opens the form below it. */
+  _roomVacationButtonHtml(stateObjs) {
+    if (!this._canRoomVacation(stateObjs)) {
+      this._room = null;
+      return "";
+    }
+    const on = this._room || stateObjs.some((st) => st.attributes.room_vacation);
+    return `<button class="icon rv-open${on ? " on" : ""}" title="${WT().roomVacation}" aria-label="${WT().roomVacation}"
+      aria-expanded="${Boolean(this._room)}"><ha-icon icon="mdi:airplane"></ha-icon></button>`;
+  }
+
+  _roomVacationFormHtml() {
+    const f = this._room;
+    if (!f) return "";
+    const off = f.busy ? "disabled" : "";
+    return `
+      <div class="rv">
+        <div class="rv-row">
+          <label>${WT().roomReturn} <input type="date" data-rv="day" value="${esc(f.day)}" ${off}></label>
+          <input type="text" inputmode="numeric" placeholder="hh:mm" maxlength="5" data-rv="time" value="${esc(f.time)}"
+            aria-label="hh:mm" ${off}>
+          <span class="rv-temp">
+            <button class="qbtn" data-rv-step="-0.5" aria-label="−" ${off}><ha-icon icon="mdi:minus"></ha-icon></button>
+            <span class="qval rv-val">${fmtTemp(f.temp)}</span>
+            <button class="qbtn" data-rv-step="0.5" aria-label="+" ${off}><ha-icon icon="mdi:plus"></ha-icon></button>
+          </span>
+        </div>
+        ${f.error ? `<div class="status error"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span>${esc(f.error)}</span></div>` : ""}
+        <div class="rv-row end">
+          <span class="muted">${WT().roomVacationNote}</span>
+          <button class="text rv-cancel" ${off}>${WT().cancel}</button>
+          <button class="primary rv-start" ${off}>${f.active ? WT().apply : WT().roomStart}</button>
+        </div>
+      </div>`;
+  }
+
+  /** One line while the room is away, however many thermostats the card shows. */
+  _roomVacationStatusHtml(stateObjs) {
+    const rooms = stateObjs.map((st) => st.attributes.room_vacation).filter(Boolean);
+    if (!rooms.length) return "";
+    const m = /^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(rooms[0].device_end || "");
+    const until = m ? WT().vacationUntil(m[2], m[1], m[3]) : "";
+    const failed = rooms.some((room) => room.status === "failed");
+    const pending = rooms.some((room) => room.status === "pending");
+    const note = failed ? ` (${WT().unconfirmed})` : pending ? ` (${WT().sending})` : "";
+    const error = this._roomEndError ? ` – ${esc(this._roomEndError)}` : "";
+    return `<div class="status ${failed || error ? "warn" : "info"}"><ha-icon icon="mdi:airplane"></ha-icon>
+        <span class="rv-text">${WT().roomVacationActive(until, fmtTemp(rooms[0].temperature))}${note}${error}</span>
+        ${
+          this._canRoomVacation(stateObjs)
+            ? `<button class="text small rv-end" ${this._roomEnding ? "disabled" : ""}>${WT().roomEnd}</button>`
+            : ""
+        }</div>`;
+  }
+
+  _toggleRoomVacation() {
+    if (this._room) {
+      if (!this._room.busy) this._room = null;
+      this._render();
+      return;
+    }
+    const attrs = this._entityIds().map((id) => this._hass.states[id]?.attributes || {});
+    const active = attrs.map((a) => a.room_vacation).find(Boolean);
+    const pad = (n) => String(n).padStart(2, "0");
+    const week = new Date();
+    week.setDate(week.getDate() + 7);
+    const [day, time] = active?.end
+      ? [active.end.slice(0, 10), active.end.slice(11, 16)]
+      : [`${week.getFullYear()}-${pad(week.getMonth() + 1)}-${pad(week.getDate())}`, "18:00"];
+    const temp = Number(active?.temperature ?? attrs[0].eco_temperature ?? 17);
+    this._room = { day, time, temp, active: Boolean(active), busy: false, error: null };
+    this._render();
+  }
+
+  async _startRoomVacation() {
+    const f = this._room;
+    const time = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(f.time.trim());
+    const end = time && f.day ? new Date(`${f.day}T${time[1].padStart(2, "0")}:${time[2]}:00`) : null;
+    if (!end || !(end.getTime() > Date.now())) {
+      f.error = WT().roomBadEnd;
+      this._render();
+      return;
+    }
+    f.busy = true;
+    f.error = null;
+    this._render();
+    try {
+      await this._hass.callService("cul_max", "start_room_vacation", {
+        entity_ids: this._entityIds(),
+        end: `${f.day} ${time[1].padStart(2, "0")}:${time[2]}`,
+        temperature: f.temp,
+      });
+      this._room = null;
+    } catch (err) {
+      f.busy = false;
+      f.error = err?.message || String(err);
+    }
+    this._render();
+  }
+
+  async _endRoomVacation() {
+    this._roomEnding = true;
+    this._roomEndError = null;
+    this._room = null;
+    this._render();
+    try {
+      await this._hass.callService("cul_max", "end_room_vacation", { entity_ids: this._entityIds() });
+    } catch (err) {
+      this._roomEndError = err?.message || String(err);
+    }
+    this._roomEnding = false;
+    this._render();
   }
 
   /** "Until the next switching point": −/+ while all thermostats run in auto. */
@@ -1323,6 +1468,23 @@ class CulMaxWeekProfileCard extends HTMLElement {
     });
     root.querySelector(".reg-save")?.addEventListener("click", () => this._saveSensor());
 
+    root.querySelector(".rv-open")?.addEventListener("click", () => this._toggleRoomVacation());
+    root.querySelector(".rv-cancel")?.addEventListener("click", () => this._toggleRoomVacation());
+    root.querySelector(".rv-start")?.addEventListener("click", () => this._startRoomVacation());
+    root.querySelector(".rv-end")?.addEventListener("click", () => this._endRoomVacation());
+    root.querySelectorAll("[data-rv]").forEach((input) =>
+      input.addEventListener("input", () => {
+        this._room[input.dataset.rv] = input.value;
+      })
+    );
+    root.querySelectorAll("[data-rv-step]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const next = Math.round((this._room.temp + Number(btn.dataset.rvStep)) * 2) / 2;
+        this._room.temp = Math.min(TEMP_MAX, Math.max(TEMP_MIN, next));
+        root.querySelector(".rv-val").textContent = fmtTemp(this._room.temp);
+      })
+    );
+
     root.querySelectorAll("[data-quick]").forEach((btn) =>
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -1440,6 +1602,19 @@ class CulMaxWeekProfileCard extends HTMLElement {
       .subtitle { color: var(--secondary-text-color); font-size: 0.9rem; margin-top: 2px; }
       .more { margin: -8px -8px 0 0; color: var(--secondary-text-color); }
       .more-wrap { position: relative; }
+      .titles { flex: 1; min-width: 0; }
+      .rv-open { margin-top: 2px; }
+      .rv-open.on { color: var(--primary-color); }
+      .rv { margin-top: 8px; padding: 10px; border-radius: 10px; border: 1px solid var(--divider-color); font-size: 0.9rem; }
+      .rv-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .rv-row.end { margin-top: 8px; justify-content: flex-end; }
+      .rv-row.end .muted { flex: 1 0 100%; }
+      .rv-temp { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+      .rv input { font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--divider-color);
+        background: var(--card-background-color); color: var(--primary-text-color); }
+      .rv input[data-rv="time"] { width: 3.6em; text-align: center; }
+      .rv-text { flex: 1; }
+      .rv-end { margin: -4px 0; }
       .more-menu {
         position: absolute; right: -4px; top: 32px; z-index: 5; min-width: 200px;
         display: flex; flex-direction: column; padding: 4px 0; border-radius: 10px;

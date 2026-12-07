@@ -88,6 +88,8 @@ SERVICE_NAMES: tuple[str, ...] = (
     "cleanup_superseded_devices",
     "start_vacation",
     "end_vacation",
+    "start_room_vacation",
+    "end_room_vacation",
     "start_summer",
     "end_summer",
 )
@@ -879,7 +881,8 @@ def _register_services(
         }
 
 
-    async def handle_start_vacation(call: ServiceCall) -> dict[str, object]:
+    def _vacation_addresses(call: ServiceCall) -> list[str]:
+        """Thermostats from the entity_ids and areas of a vacation service."""
         addresses: list[str] = []
         for entity_id in call.data.get("entity_ids", []) or []:
             address = _resolve_device_address_from_entity_id(hass, str(entity_id))
@@ -894,13 +897,39 @@ def _register_services(
             if not in_areas:
                 raise ha_error(CulMaxError("areas_no_thermostats"))
             addresses.extend(in_areas)
+        return list(dict.fromkeys(addresses))
+
+    async def handle_start_room_vacation(call: ServiceCall) -> dict[str, object]:
+        addresses = _vacation_addresses(call)
+        if not addresses:
+            raise ha_error(CulMaxError("thermostat_not_found"))
+        try:
+            return await coordinator.async_start_room_vacation(
+                addresses,
+                end=_parse_vacation_end(hass, call.data["end"]),
+                temperature=call.data.get("temperature"),
+            )
+        except ValueError as err:
+            raise ha_error(err) from err
+
+    async def handle_end_room_vacation(call: ServiceCall) -> dict[str, object]:
+        addresses = _vacation_addresses(call)
+        if not addresses:
+            raise ha_error(CulMaxError("thermostat_not_found"))
+        try:
+            return await coordinator.async_end_room_vacation(addresses)
+        except ValueError as err:
+            raise ha_error(err) from err
+
+    async def handle_start_vacation(call: ServiceCall) -> dict[str, object]:
+        addresses = _vacation_addresses(call)
         end = call.data.get("end")
         try:
             status = await coordinator.async_start_vacation(
                 temperature=call.data.get("temperature"),
                 end=_parse_vacation_end(hass, end) if end else None,
                 preheat_hours=call.data.get("preheat_hours"),
-                addresses=list(dict.fromkeys(addresses)) or None,
+                addresses=addresses or None,
             )
         except ValueError as err:
             raise ha_error(err) from err
@@ -1675,6 +1704,26 @@ def _register_services(
         "end_vacation",
         handle_end_vacation,
         schema=vol.Schema({}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register(
+        "start_room_vacation",
+        handle_start_room_vacation,
+        schema=vol.Schema({
+            vol.Required("end"): vol.Any(cv.datetime, cv.string),
+            vol.Optional("temperature"): vol.All(vol.Coerce(float), vol.Range(min=4.5, max=30.5)),
+            vol.Optional("entity_ids"): cv.entity_ids,
+            vol.Optional("areas"): vol.All(cv.ensure_list, [cv.string]),
+        }),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register(
+        "end_room_vacation",
+        handle_end_room_vacation,
+        schema=vol.Schema({
+            vol.Optional("entity_ids"): cv.entity_ids,
+            vol.Optional("areas"): vol.All(cv.ensure_list, [cv.string]),
+        }),
         supports_response=SupportsResponse.OPTIONAL,
     )
     _register(

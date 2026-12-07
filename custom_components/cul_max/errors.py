@@ -23,6 +23,7 @@ MESSAGES: dict[str, str] = {
     'no_thermostats': 'No paired MAX! thermostats found.',
     'summer_blocks_vacation': 'Summer mode is on – the heating is off anyway. End summer mode before starting a vacation.',
     'vacation_blocks_summer': 'Please end the vacation mode first.',
+    'room_vacation_blocks_summer': 'Please end the room vacation first: {devices}.',
     'vacation_end_missing': 'Please set the vacation end (return) first.',
     'vacation_end_past': 'The vacation end (minus preheating) must be at least a few minutes in the future.',
     'return_in_future': 'The return must be in the future.',

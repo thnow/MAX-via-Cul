@@ -866,6 +866,50 @@
         }
       }
     },
+    "start_room_vacation": {
+      "name": "Raum-Urlaub starten",
+      "description": "Senkt einen oder mehrere Räume bis zur Rückkehr ab, unabhängig von anderen Räumen und vom Urlaubsmodus für das ganze Haus. Die Thermostate kehren von selbst zum Wochenprogramm zurück. Verknüpfte Thermostate des Raums gehen mit.",
+      "fields": {
+        "end": {
+          "name": "Rückkehr",
+          "description": "Datum und Uhrzeit der Rückkehr (auf 30 Minuten genau)"
+        },
+        "temperature": {
+          "name": "Temperatur",
+          "description": "Temperatur während der Abwesenheit (leer = Temperatur des Urlaubsmodus)"
+        },
+        "entity_ids": {
+          "name": "Thermostate",
+          "description": "MAX!-Thermostate des Raums"
+        },
+        "areas": {
+          "name": "Bereiche",
+          "description": "Alternativ alle Thermostate in diesen Bereichen"
+        },
+        "gateway": {
+          "name": "Gateway",
+          "description": "Nur bei mehreren CULs nötig – welches Gateway gemeint ist"
+        }
+      }
+    },
+    "end_room_vacation": {
+      "name": "Raum-Urlaub beenden",
+      "description": "Beendet den Urlaub eines Raums vorzeitig. Die Thermostate gehen zurück ins Wochenprogramm oder in den vorherigen manuellen Zustand; ist das ganze Haus noch im Urlaub, übernehmen sie dessen Einstellungen.",
+      "fields": {
+        "entity_ids": {
+          "name": "Thermostate",
+          "description": "MAX!-Thermostate des Raums"
+        },
+        "areas": {
+          "name": "Bereiche",
+          "description": "Alternativ alle Thermostate in diesen Bereichen"
+        },
+        "gateway": {
+          "name": "Gateway",
+          "description": "Nur bei mehreren CULs nötig – welches Gateway gemeint ist"
+        }
+      }
+    },
     "start_summer": {
       "name": "Sommermodus starten",
       "description": "Heizsaison vorbei: alle MAX!-Thermostate gehen dauerhaft auf Aus (Ventil zu) oder Ein (Ventil ganz offen), bis der Sommermodus beendet wird.",
@@ -1012,6 +1056,9 @@
     },
     "vacation_blocks_summer": {
       "message": "Bitte zuerst den Urlaubsmodus beenden."
+    },
+    "room_vacation_blocks_summer": {
+      "message": "Bitte zuerst den Raum-Urlaub beenden: {devices}."
     },
     "vacation_end_missing": {
       "message": "Bitte zuerst das Urlaubsende (Rückkehr) setzen."

@@ -577,6 +577,7 @@ def _default_vacation_state() -> dict[str, Any]:
         "device_end": None,     # end sent to the thermostats (ISO, :00/:30)
         "started_at": None,
         "devices": {},          # address -> {prev_mode, prev_temperature, status, error, updated_at}
+        "skipped": [],          # thermostats whose own (room) vacation goes first
     }
 
 
@@ -749,6 +750,11 @@ class CulMaxCoordinator:
         self._vacation_task: asyncio.Task | None = None
         self._vacation_timer_unsub: Callable[[], None] | None = None
         self._vacation_listeners: list[Callable[[], None]] = []
+        # Room vacations: address -> {temperature, end, device_end, prev_mode,
+        # prev_temperature, status, error, updated_at}; removed when restored.
+        self._room_vacations: dict[str, dict[str, Any]] = {}
+        self._room_vacation_tasks: dict[str, asyncio.Task] = {}
+        self._room_vacation_timers: dict[str, Callable[[], None]] = {}
         self._last_rx_at: float = 0.0
         self._liveness_task: asyncio.Task | None = None
 
@@ -1387,6 +1393,7 @@ class CulMaxCoordinator:
         await self._ensure_time_slots_assigned()
         connected = await self._connect()
         self._resume_vacation()
+        self._resume_room_vacations()
         self._resume_summer()
         if connected:
             self._virtual_contact_refresh_after = (
@@ -1477,6 +1484,12 @@ class CulMaxCoordinator:
                 await self._vacation_task
             except asyncio.CancelledError:
                 pass
+        for address in list(self._room_vacation_timers):
+            self._cancel_room_vacation_timer(address)
+        room_tasks = [task for task in self._room_vacation_tasks.values() if not task.done()]
+        for task in room_tasks:
+            task.cancel()
+        await asyncio.gather(*room_tasks, return_exceptions=True)
         if self._summer_task is not None and not self._summer_task.done():
             self._summer_task.cancel()
             await asyncio.gather(self._summer_task, return_exceptions=True)
@@ -2616,7 +2629,7 @@ class CulMaxCoordinator:
         self._notify_vacation()
         if self._vacation.get("active"):
             await self.async_start_vacation(
-                addresses=list((self._vacation.get("devices") or {}).keys()) or None
+                addresses=[*(self._vacation.get("devices") or {}), *(self._vacation.get("skipped") or [])] or None
             )
 
     async def async_start_vacation(
@@ -2646,26 +2659,29 @@ class CulMaxCoordinator:
         if not targets:
             raise CulMaxError("no_thermostats")
 
+        # A room that is away longer than the house keeps its own vacation.
+        skipped = {
+            d.address for d in targets
+            if (room := self.room_vacation_for(d.address)) is not None
+            and datetime.fromisoformat(room["device_end"]) > device_end
+        }
+        targets = [d for d in targets if d.address not in skipped]
+
         was_active = bool(self._vacation.get("active"))
         records: dict[str, dict[str, Any]] = (
             dict(self._vacation.get("devices") or {}) if was_active else {}
         )
+        if was_active:
+            skipped |= set(self._vacation.get("skipped") or []) - {d.address for d in targets}
         for device in targets:
-            record = records.get(device.address)
-            if record is None:
-                state = device.last_state or {}
-                prev_mode = state.get("mode", MODE_AUTO)
-                if prev_mode in (MODE_BOOST, MODE_VACATION):
-                    prev_mode = MODE_AUTO
-                record = {
-                    "prev_mode": int(prev_mode),
-                    "prev_temperature": state.get("desired_temperature"),
-                }
+            record = records.get(device.address) or self._state_before_vacation(device)
+            self._drop_room_vacation(device.address)
             record.update(status="pending", error="", updated_at=self._now_iso())
             records[device.address] = record
         self._vacation.update(
             active=True,
             devices=records,
+            skipped=sorted(skipped),
             device_end=device_end.isoformat(),
             started_at=self._vacation.get("started_at") if was_active else self._now_iso(),
         )
@@ -2693,6 +2709,7 @@ class CulMaxCoordinator:
         for record in records.values():
             record.update(status="restoring", error="", updated_at=self._now_iso())
         self._vacation["active"] = False
+        self._vacation["skipped"] = []
         await self._save_devices_now()
         self._notify_vacation()
         _LOGGER.info("Vacation ended (%s): restoring %d thermostat(s)", reason, len(records))
@@ -2712,6 +2729,91 @@ class CulMaxCoordinator:
         await self._save_devices()
         self._notify_vacation()
 
+    def _state_before_vacation(self, device: KnownDevice) -> dict[str, Any]:
+        """Mode and temperature to return to after a vacation that starts now."""
+        address = device.address
+        state = device.last_state or {}
+        in_vacation = state.get("mode") == MODE_VACATION
+        room = self._room_vacations.get(address)
+        house = (self._vacation.get("devices") or {}).get(address)
+        # Already away: what was remembered then still counts.
+        if room is not None and (in_vacation or self.room_vacation_for(address) is not None):
+            source = room
+        elif (
+            house is not None
+            and in_vacation
+            and (self._vacation.get("active") or house.get("status") in ("restoring", "restore_failed"))
+        ):
+            source = house
+        else:
+            source = None
+        if source is not None:
+            return {
+                "prev_mode": int(source.get("prev_mode", MODE_AUTO)),
+                "prev_temperature": source.get("prev_temperature"),
+            }
+        prev_mode = state.get("mode", MODE_AUTO)
+        if prev_mode in (MODE_BOOST, MODE_VACATION):
+            prev_mode = MODE_AUTO
+        return {"prev_mode": int(prev_mode), "prev_temperature": state.get("desired_temperature")}
+
+    async def _send_vacation_command(
+        self, address: str, temperature: float, device_end: datetime
+    ) -> tuple[str, str]:
+        """Send one thermostat on vacation; returns (status, error)."""
+        try:
+            await self.async_set_temperature(address, temperature, until=device_end)
+        except asyncio.CancelledError:
+            raise
+        except (CommandSupersededError, CommandCancelledError):
+            # changed by hand in the meantime – respect that
+            return "confirmed", "durch neueren Befehl ersetzt"
+        except Exception as err:  # noqa: BLE001 - retried by the caller
+            return "failed", str(err)
+        # the ACK carries mode and target but not the until time
+        await self._merge_thermostat_state(
+            address,
+            {"mode": MODE_VACATION, "until": device_end.strftime("%Y-%m-%d %H:%M")},
+            keep_missing_measurement=True,
+        )
+        self._dispatch_state_refresh(address)
+        return "confirmed", ""
+
+    async def _restore_after_vacation(
+        self, address: str, record: dict[str, Any], *, natural: bool, force: bool = False
+    ) -> tuple[str, str]:
+        """Bring one thermostat back to its state before; returns (status, error).
+
+        natural: the end time passed, the thermostat returned to its program
+        by itself. force: it may have received the vacation without confirming.
+        """
+        device = self.get_device(address)
+        state = (device.last_state if device else None) or {}
+        prev_mode = int(record.get("prev_mode", MODE_AUTO))
+        prev_temp = record.get("prev_temperature")
+        still_in_vacation = state.get("mode") == MODE_VACATION
+        try:
+            if prev_mode == MODE_MANUAL and prev_temp is not None:
+                if natural or force or still_in_vacation or state.get("mode") == MODE_AUTO:
+                    await self.async_set_temperature(address, float(prev_temp), mode=MODE_MANUAL)
+            elif natural:
+                # The thermostat already switched back to its program at
+                # the until time; reflect that until it reports again.
+                if still_in_vacation:
+                    await self._merge_thermostat_state(
+                        address, {"mode": MODE_AUTO}, keep_missing_measurement=True
+                    )
+                    self._dispatch_state_refresh(address)
+            elif force or still_in_vacation or not state:
+                await self.async_set_temperature(address, 0.0, mode=MODE_AUTO)
+        except asyncio.CancelledError:
+            raise
+        except (CommandSupersededError, CommandCancelledError):
+            return "restored", "durch neueren Befehl ersetzt"
+        except Exception as err:  # noqa: BLE001 - retried by the caller
+            return "restore_failed", str(err)
+        return "restored", ""
+
     async def _vacation_send_all(self, addresses: list[str]) -> None:
         """Send the vacation command; retry thermostats that did not confirm."""
         temperature = float(self._vacation["temperature"])
@@ -2722,28 +2824,12 @@ class CulMaxCoordinator:
             for address in remaining:
                 if not self._vacation.get("active"):
                     return
-                try:
-                    await self.async_set_temperature(address, temperature, until=device_end)
-                except asyncio.CancelledError:
-                    raise
-                except (CommandSupersededError, CommandCancelledError):
-                    # changed by hand in the meantime – respect that
-                    await self._vacation_set_record(
-                        address, status="confirmed", error="durch neueren Befehl ersetzt"
-                    )
-                    continue
-                except Exception as err:  # noqa: BLE001 - retried below
+                if address not in (self._vacation.get("devices") or {}):
+                    continue  # got its own room vacation meanwhile
+                status, error = await self._send_vacation_command(address, temperature, device_end)
+                if status == "failed":
                     failed.append(address)
-                    await self._vacation_set_record(address, status="failed", error=str(err))
-                else:
-                    # the ACK carries mode and target but not the until time
-                    await self._merge_thermostat_state(
-                        address,
-                        {"mode": MODE_VACATION, "until": device_end.strftime("%Y-%m-%d %H:%M")},
-                        keep_missing_measurement=True,
-                    )
-                    self._dispatch_state_refresh(address)
-                    await self._vacation_set_record(address, status="confirmed", error="")
+                await self._vacation_set_record(address, status=status, error=error)
             if not failed:
                 return
             remaining = failed
@@ -2773,34 +2859,14 @@ class CulMaxCoordinator:
                 device = self.get_device(address)
                 if device is None:
                     continue
-                state = device.last_state or {}
-                prev_mode = int(record.get("prev_mode", MODE_AUTO))
-                prev_temp = record.get("prev_temperature")
-                still_in_vacation = state.get("mode") == MODE_VACATION
-                try:
-                    if prev_mode == MODE_MANUAL and prev_temp is not None:
-                        if natural or still_in_vacation or state.get("mode") == MODE_AUTO:
-                            await self.async_set_temperature(address, float(prev_temp), mode=MODE_MANUAL)
-                    elif natural:
-                        # The thermostat already switched back to its program at
-                        # the until time; reflect that until it reports again.
-                        if still_in_vacation:
-                            await self._merge_thermostat_state(
-                                address, {"mode": MODE_AUTO}, keep_missing_measurement=True
-                            )
-                            self._dispatch_state_refresh(address)
-                    elif still_in_vacation or not state:
-                        await self.async_set_temperature(address, 0.0, mode=MODE_AUTO)
-                except asyncio.CancelledError:
-                    raise
-                except (CommandSupersededError, CommandCancelledError):
-                    record.update(status="restored", error="durch neueren Befehl ersetzt", updated_at=self._now_iso())
-                    continue
-                except Exception as err:  # noqa: BLE001 - retried below
-                    failed.append(address)
-                    record.update(status="restore_failed", error=str(err), updated_at=self._now_iso())
+                if address in self._room_vacations:
+                    # went on its own room vacation meanwhile
+                    status, error = "restored", ""
                 else:
-                    record.update(status="restored", error="", updated_at=self._now_iso())
+                    status, error = await self._restore_after_vacation(address, record, natural=natural)
+                if status == "restore_failed":
+                    failed.append(address)
+                record.update(status=status, error=error, updated_at=self._now_iso())
                 self._vacation["devices"] = records
                 await self._save_devices()
                 self._notify_vacation()
@@ -2862,12 +2928,261 @@ class CulMaxCoordinator:
             self._background(self.async_end_vacation(reason="finished"), "vacation end")
             return
         self._arm_vacation_timer()
-        unconfirmed = [
+        unconfirmed = self._unconfirmed_vacation_devices()
+        if unconfirmed:
+            self._run_vacation_task(self._vacation_send_all(unconfirmed))
+
+    # ------------------------------------------------------------------
+    # Room vacation
+    # ------------------------------------------------------------------
+    #
+    # Like the vacation above, but for single rooms: each thermostat has its
+    # own temperature and end, independent of other rooms. Together with a
+    # vacation of the whole house the longer one wins when the house leaves;
+    # a room that comes back while the house is still away joins the house.
+
+    def room_vacation_for(self, address: str) -> dict[str, Any] | None:
+        """Running room vacation of a thermostat, or None.
+
+        None as well once it was changed by hand or returned to its program.
+        """
+        record = self._room_vacations.get(address.upper())
+        if record is None or record.get("status") not in ("pending", "confirmed", "failed"):
+            return None
+        if record["status"] == "confirmed":
+            device = self.get_device(address)
+            mode = ((device.last_state if device else None) or {}).get("mode")
+            if mode not in (None, MODE_VACATION, MODE_BOOST):
+                return None
+        return record
+
+    def _room_thermostats(self, addresses: list[str]) -> list[KnownDevice]:
+        """The given thermostats plus the ones linked to them (same room)."""
+        wanted = dict.fromkeys(a.upper() for a in addresses)
+        known = {d.address for d in self._vacation_targets()}
+        for address in list(wanted):
+            device = self.get_device(address)
+            for partner in (device.linked_partners if device else []):
+                if partner.upper() in known:
+                    wanted[partner.upper()] = None
+        return self._vacation_targets(list(wanted)) if wanted else []
+
+    async def async_start_room_vacation(
+        self,
+        addresses: list[str],
+        *,
+        end: datetime,
+        temperature: float | None = None,
+    ) -> dict[str, Any]:
+        """Send the thermostats of a room on vacation (or change a running one)."""
+        if self._summer.get("active"):
+            raise CulMaxError("summer_blocks_vacation")
+        device_end = self._compute_device_end(end, 0.0)
+        if device_end <= dt_util.now() + timedelta(minutes=5):
+            raise CulMaxError("vacation_end_past")
+        targets = self._room_thermostats(addresses)
+        if not targets:
+            raise CulMaxError("no_thermostats")
+        if temperature is None:
+            temperature = float(self._vacation.get("temperature") or VACATION_DEFAULT_TEMPERATURE)
+        temperature = max(TEMP_MIN, min(TEMP_MAX, round(float(temperature) * 2) / 2))
+        house_devices = self._vacation.get("devices") or {}
+        for device in targets:
+            address = device.address
+            before = self._state_before_vacation(device)
+            self._cancel_room_vacation_task(address)
+            if self._vacation.get("active") and address in house_devices:
+                del house_devices[address]
+                self._vacation["skipped"] = sorted({*(self._vacation.get("skipped") or []), address})
+            self._room_vacations[address] = {
+                **before,
+                "temperature": temperature,
+                "end": dt_util.as_local(end).replace(second=0, microsecond=0).isoformat(),
+                "device_end": device_end.isoformat(),
+                "status": "pending",
+                "error": "",
+                "updated_at": self._now_iso(),
+            }
+            self._arm_room_vacation_timer(address)
+        await self._save_devices_now()
+        self._notify_vacation()
+        _LOGGER.info(
+            "Room vacation: %s to %.1f °C until %s",
+            ", ".join(self.format_device_label(d.address) for d in targets),
+            temperature,
+            device_end.strftime("%Y-%m-%d %H:%M"),
+        )
+        for device in targets:
+            self._run_room_vacation_task(device.address, self._room_vacation_send(device.address))
+        return self._room_vacation_result([d.address for d in targets])
+
+    async def async_end_room_vacation(
+        self, addresses: list[str], *, reason: str = "manual"
+    ) -> dict[str, Any]:
+        """End the vacation of a room; the thermostats return to their state before."""
+        natural = reason == "finished"
+        # at the planned end every thermostat has its own timer
+        targets = [a.upper() for a in addresses] if natural else [
+            d.address for d in self._room_thermostats(addresses)
+        ]
+        restoring: list[tuple[str, bool]] = []
+        rejoin = False
+        for address in targets:
+            record = self._room_vacations.get(address)
+            if record is None:
+                continue
+            self._cancel_room_vacation_timer(address)
+            self._cancel_room_vacation_task(address)
+            if self._rejoin_house_vacation(address):
+                rejoin = True
+                continue
+            restoring.append((address, record.get("status") != "confirmed"))
+            record.update(status="restoring", error="", updated_at=self._now_iso())
+        if not restoring and not rejoin:
+            return self._room_vacation_result(targets)
+        await self._save_devices_now()
+        self._notify_vacation()
+        _LOGGER.info(
+            "Room vacation ended (%s): %s",
+            reason,
+            ", ".join(self.format_device_label(a) for a in targets),
+        )
+        for address, force in restoring:
+            self._run_room_vacation_task(
+                address,
+                self._room_vacation_restore(address, natural=natural, force=force and not natural),
+            )
+        if rejoin:
+            self._run_vacation_task(self._vacation_send_all(self._unconfirmed_vacation_devices()))
+        return self._room_vacation_result(targets)
+
+    def _room_vacation_result(self, addresses: list[str]) -> dict[str, Any]:
+        return {
+            "devices": {
+                a: {key: record.get(key) for key in ("temperature", "end", "device_end", "status")}
+                for a in addresses
+                if (record := self._room_vacations.get(a)) is not None
+            }
+        }
+
+    def _rejoin_house_vacation(self, address: str) -> bool:
+        """The room is back but the house is still away: take the house vacation."""
+        skipped = list(self._vacation.get("skipped") or [])
+        raw = self._vacation.get("device_end")
+        if not self._vacation.get("active") or address not in skipped or not raw:
+            return False
+        if datetime.fromisoformat(str(raw)) <= dt_util.now() + timedelta(minutes=5):
+            return False
+        device = self.get_device(address)
+        if device is None:
+            return False
+        record = self._state_before_vacation(device)
+        room = self._room_vacations[address]
+        if room.get("status") == "confirmed" and self.room_vacation_for(address) is None:
+            # back on its program already (planned end): still the state from before
+            record = {"prev_mode": room["prev_mode"], "prev_temperature": room["prev_temperature"]}
+        record.update(status="pending", error="", updated_at=self._now_iso())
+        self._drop_room_vacation(address)
+        self._vacation["skipped"] = [a for a in skipped if a != address]
+        self._vacation.setdefault("devices", {})[address] = record
+        return True
+
+    def _unconfirmed_vacation_devices(self) -> list[str]:
+        return [
             address for address, record in (self._vacation.get("devices") or {}).items()
             if record.get("status") != "confirmed"
         ]
-        if unconfirmed:
-            self._run_vacation_task(self._vacation_send_all(unconfirmed))
+
+    def _drop_room_vacation(self, address: str) -> None:
+        """Forget a room vacation without sending anything."""
+        self._cancel_room_vacation_timer(address)
+        self._cancel_room_vacation_task(address)
+        self._room_vacations.pop(address, None)
+
+    def _cancel_room_vacation_task(self, address: str) -> None:
+        task = self._room_vacation_tasks.pop(address, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _run_room_vacation_task(self, address: str, coro) -> None:
+        self._cancel_room_vacation_task(address)
+        self._room_vacation_tasks[address] = self._background(coro, f"room vacation {address}")
+
+    async def _room_vacation_send(self, address: str) -> None:
+        """Send the room vacation to one thermostat; retry until confirmed."""
+        record = self._room_vacations[address]
+        device_end = datetime.fromisoformat(record["device_end"])
+        for attempt in range(VACATION_SEND_ROUNDS):
+            status, error = await self._send_vacation_command(address, float(record["temperature"]), device_end)
+            record.update(status=status, error=error, updated_at=self._now_iso())
+            await self._save_devices()
+            self._notify_vacation()
+            if status == "confirmed":
+                return
+            if attempt + 1 < VACATION_SEND_ROUNDS:
+                await asyncio.sleep(VACATION_RETRY_DELAY)
+        _LOGGER.warning("Room vacation not confirmed by %s", self.format_device_label(address))
+
+    async def _room_vacation_restore(self, address: str, *, natural: bool, force: bool) -> None:
+        record = self._room_vacations[address]
+        for attempt in range(VACATION_SEND_ROUNDS):
+            status, error = await self._restore_after_vacation(address, record, natural=natural, force=force)
+            if status == "restored":
+                self._room_vacations.pop(address, None)
+                await self._save_devices()
+                self._notify_vacation()
+                device = self.get_device(address)
+                if device is not None and device.external_sensor:
+                    self._background(
+                        self._external_temperature_tick(address, reason="vacation end"),
+                        f"external temperature {address}",
+                    )
+                return
+            record.update(status=status, error=error, updated_at=self._now_iso())
+            await self._save_devices()
+            self._notify_vacation()
+            if attempt + 1 < VACATION_SEND_ROUNDS:
+                await asyncio.sleep(VACATION_RETRY_DELAY)
+        _LOGGER.warning("Return from room vacation not confirmed by %s", self.format_device_label(address))
+
+    def _cancel_room_vacation_timer(self, address: str) -> None:
+        unsub = self._room_vacation_timers.pop(address, None)
+        if unsub is not None:
+            unsub()
+
+    def _arm_room_vacation_timer(self, address: str) -> None:
+        self._cancel_room_vacation_timer(address)
+
+        @callback
+        def _finished(_now: datetime) -> None:
+            self._room_vacation_timers.pop(address, None)
+            self._background(
+                self.async_end_room_vacation([address], reason="finished"), f"room vacation end {address}"
+            )
+
+        # a little after the thermostat switched back by itself
+        self._room_vacation_timers[address] = async_track_point_in_time(
+            self.hass,
+            _finished,
+            datetime.fromisoformat(self._room_vacations[address]["device_end"]) + timedelta(minutes=2),
+        )
+
+    def _resume_room_vacations(self) -> None:
+        """After a restart: finish expired room vacations, continue the others."""
+        for address, record in list(self._room_vacations.items()):
+            expired = datetime.fromisoformat(record["device_end"]) <= dt_util.now()
+            if expired:
+                self._background(
+                    self.async_end_room_vacation([address], reason="finished"), f"room vacation end {address}"
+                )
+            elif record.get("status") in ("restoring", "restore_failed"):
+                self._run_room_vacation_task(
+                    address, self._room_vacation_restore(address, natural=False, force=True)
+                )
+            else:
+                self._arm_room_vacation_timer(address)
+                if record.get("status") != "confirmed":
+                    self._run_room_vacation_task(address, self._room_vacation_send(address))
 
     # ------------------------------------------------------------------
     # Summer mode
@@ -2948,6 +3263,11 @@ class CulMaxCoordinator:
             self._summer["valve"] = valve
         if self._vacation.get("active"):
             raise CulMaxError("vacation_blocks_summer")
+        away = [self.get_device(a) for a in self._room_vacations if self.room_vacation_for(a) is not None]
+        if away:
+            raise CulMaxError(
+                "room_vacation_blocks_summer", devices=", ".join(sorted(d.name for d in away if d is not None))
+            )
         targets = self._vacation_targets(addresses)
         if not targets:
             raise CulMaxError("no_thermostats")
@@ -7390,6 +7710,14 @@ class CulMaxCoordinator:
             self._vacation = {**_default_vacation_state(), **stored_vacation}
             if not isinstance(self._vacation.get("devices"), dict):
                 self._vacation["devices"] = {}
+        self._room_vacations = {
+            str(address).upper(): dict(record)
+            for address, record in (data.get("room_vacations") or {}).items()
+            if isinstance(record, dict)
+            and record.get("temperature") is not None
+            and dt_util.parse_datetime(str(record.get("device_end") or "")) is not None
+            and str(address).upper() in self._devices
+        }
         _LOGGER.info("Loaded %d known MAX! devices from storage", len(self._devices))
         for address in self._devices:
             await self._sync_device_registry_entry(address)
@@ -7488,6 +7816,7 @@ class CulMaxCoordinator:
                 if commands
             },
             "vacation": self._vacation,
+            "room_vacations": self._room_vacations,
             "summer": self._summer,
             "cul_budget": self._cul_budget_memory,
             "virtual_contact_delivered": self._virtual_contact_delivered,
