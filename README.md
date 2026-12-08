@@ -19,7 +19,8 @@ itself, fully local.
 > A MAX! Cube with its original eQ-3 firmware does **not** work with this
 > integration – it talks the MAX! radio protocol itself, through CULFW.
 > Flashing replaces the Cube's firmware; the eQ-3 software and app no longer
-> work with it afterwards.
+> work with it afterwards. Which files to use:
+> [Firmware for the MAX! Cube](#firmware-for-the-max-cube).
 
 [![Open your Home Assistant instance and add this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=thnow&repository=MAX-via-Cul&category=integration)
 
@@ -96,6 +97,41 @@ itself, fully local.
   nanoCUL; typically 38400 baud)
 - CULFW support for MAX!/MORITZ mode
 - Several CULs are supported, each as its own integration entry
+
+### Firmware for the MAX! Cube
+
+Use the original a-culfw by heliflieger:
+
+1. Download `a-culfw_1.26.08_build_324.zip` (2019, the latest version offered
+   there) from the [a-culfw download folder](https://www.mediafire.com/folder/iuf7lue8r578c/a-culfw)
+   on MediaFire, which the [a-culfw project](https://github.com/heliflieger/a-culfw)
+   links to. SHA-256 of the ZIP:
+
+   ```text
+   dca1fa4162dfb0ec7126ce2c9d5985bd295981dfc7abeda4f4e17583a1114d44
+   ```
+
+2. You need two files from its `CUBe` folder: `bootloader_CUBE.bin` (first
+   installation only) and `CUBE_BL.bin` (the firmware). `CUBEx4_BL.bin` is for
+   Cubes extended to four radio modules, not for a normal Cube.
+3. Follow the [a-culfw flashing guide for the Cube](https://github.com/heliflieger/a-culfw/blob/master/culfw/Devices/CUBe/README.md)
+   (in German). The first installation permanently erases the original eQ-3
+   firmware; it cannot be restored.
+
+> [!WARNING]
+> **Do not flash the MQTT firmware [fensoft/a-culfw](https://github.com/fensoft/a-culfw) for this integration.**
+> It has a similar name and also runs on the MAX! Cube, but it is a separate
+> firmware made for MQTT and its own Home Assistant integration. It is not
+> supported here and has not been tested with this integration:
+>
+> - From v12 on it uses a different flash layout and needs its own bootloader.
+>   Do not copy its `CUBE_BL.bin` to a Cube with the usual a-culfw bootloader,
+>   even though the file name is the same.
+> - It reports send problems differently, and this integration does not
+>   evaluate those messages.
+> - Its `nocredit` files switch off the firmware's send time limit (1 % duty cycle).
+
+### Network access
 
 Before installing the integration, make sure Home Assistant can reach the
 CUL/CUNO host and port from inside your Home Assistant environment.
