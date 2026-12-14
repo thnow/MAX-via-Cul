@@ -228,7 +228,7 @@
     },
     "set_temperature_config": {
       "name": "Temperatur-Konfiguration setzen",
-      "description": "Schreibt die gespeicherten Komfort-, Eco- und Fenster-offen-Werte eines Thermostats oder Wandthermostats. Nicht angegebene Felder bleiben unveraendert.",
+      "description": "Schreibt Komfort-, Eco-, Fenster-offen-, Offset- sowie Minimum-/Maximum-Werte eines Thermostats oder Wandthermostats. Nicht angegebene Felder behalten den zuletzt von dieser Integration geschriebenen Wert. Das Gerät kann seine Einstellungen nicht melden: Solange ein Wert unbekannt ist (z. B. nach dem Anlernen), muss er mit angegeben werden.",
       "fields": {
         "address": {
           "name": "Adresse",
@@ -261,6 +261,14 @@
         "measurement_offset": {
           "name": "Temperatur-Offset",
           "description": "Offset des internen Temperatursensors in Grad Celsius"
+        },
+        "minimum_temperature": {
+          "name": "Minimaltemperatur",
+          "description": "Niedrigste Solltemperatur, die das Thermostat annimmt, in °C"
+        },
+        "maximum_temperature": {
+          "name": "Maximaltemperatur",
+          "description": "Höchste Solltemperatur, die das Thermostat annimmt, in °C"
         }
       }
     },
@@ -976,7 +984,7 @@
     },
     "set_valve_config": {
       "name": "Boost- und Ventileinstellungen",
-      "description": "Schreibt Boost-Dauer und -Ventilöffnung, Entkalkungszeitpunkt und Ventilgrenzen in ein Heizkörperthermostat. Wandthermostate nehmen nur die Boost-Werte an. Nicht angegebene Werte behalten den zuletzt hier gesetzten Wert (sonst die Werkseinstellung).",
+      "description": "Schreibt Boost-Dauer und -Ventilöffnung, Entkalkungszeitpunkt und Ventilgrenzen in ein Heizkörperthermostat. Wandthermostate nehmen nur die Boost-Werte an. Nicht angegebene Werte behalten den zuletzt hier gesetzten Wert. Das Gerät kann seine Einstellungen nicht melden: Solange ein Wert unbekannt ist (z. B. nach dem Anlernen), muss er mit angegeben werden.",
       "fields": {
         "entity_id": {
           "name": "Thermostat",
@@ -1293,12 +1301,25 @@
     },
     "decalcification_invalid": {
       "message": "Ungültiger Entkalkungszeitpunkt (Wochentag und volle Stunde 0–23)."
+    },
+    "config_incomplete": {
+      "message": "{device}: Diese Einstellungen sind unbekannt, weil das Gerät sie nicht melden kann. Gib sie einmal zusammen mit deiner Änderung an: {missing}"
+    },
+    "temperature_range_invalid": {
+      "message": "Die Minimaltemperatur ({minimum} °C) darf nicht über der Maximaltemperatur ({maximum} °C) liegen."
+    },
+    "topology_path_not_allowed": {
+      "message": "Topologie-Dateien müssen .json-Dateien im Home-Assistant-Konfigurationsordner (oder in einem freigegebenen externen Ordner) sein, nicht {path}."
     }
   },
   "issues": {
     "paired_elsewhere": {
       "title": "{name} ist noch an einer anderen Zentrale angemeldet",
       "description": "Das Gerät {name} ({address}) meldet sich bei der Adresse {central} statt bei dieser Zentrale ({own_address}). Meist ist das ein alter MAX! Cube, an dem das Gerät noch angemeldet ist.\n\nSolange das so bleibt, nimmt das Gerät keine Konfiguration von Home Assistant an und wiederholt jede Meldung, weil die alte Zentrale nicht antwortet (mehr Funkverkehr, kürzere Batterielaufzeit). Verknüpfte Thermostate reagieren meist trotzdem.\n\nAbhilfe: das Gerät auf Werkseinstellungen zurücksetzen und mit `cul_max.start_pairing` neu anlernen. Name und gespeicherte Daten bleiben in Home Assistant erhalten. Der Hinweis verschwindet automatisch, sobald sich das Gerät bei dieser Zentrale meldet."
+    },
+    "config_incomplete": {
+      "title": "Einstellungen von {name} warten auf unbekannte Werte",
+      "description": "Eine geänderte Einstellung von {name} ({address}) wurde noch nicht gesendet. MAX!-Geräte können ihre Einstellungen nicht melden, und die Änderung geht immer zusammen mit weiteren Werten raus, die noch unbekannt sind: {missing}.\n\nBeim Senden würden sie auf dem Gerät mit geratenen Werten überschrieben. Setze die als unbekannt angezeigten Werte einmal auf der Geräteseite; die Änderung wird gesendet, sobald alle Werte bekannt sind. Verwirfst du den Entwurf, verschwindet dieser Hinweis."
     }
   },
   "entity": {
@@ -1402,6 +1423,21 @@
       },
       "boost_valve_position": {
         "name": "Boost-Ventilöffnung"
+      },
+      "minimum_temperature": {
+        "name": "Minimaltemperatur"
+      },
+      "maximum_temperature": {
+        "name": "Maximaltemperatur"
+      },
+      "max_valve_setting": {
+        "name": "Maximale Ventilöffnung"
+      },
+      "valve_offset": {
+        "name": "Ventil-Offset"
+      },
+      "decalcification_hour": {
+        "name": "Entkalkung: Uhrzeit"
       }
     },
     "button": {
@@ -1477,6 +1513,18 @@
         "state": {
           "target": "Soll-Temperatur",
           "actual": "Ist-Temperatur"
+        }
+      },
+      "decalcification_day": {
+        "name": "Entkalkung: Wochentag",
+        "state": {
+          "saturday": "Samstag",
+          "sunday": "Sonntag",
+          "monday": "Montag",
+          "tuesday": "Dienstag",
+          "wednesday": "Mittwoch",
+          "thursday": "Donnerstag",
+          "friday": "Freitag"
         }
       }
     }

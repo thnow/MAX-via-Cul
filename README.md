@@ -279,11 +279,36 @@ Each thermostat has a *Boost duration* (0, 5, 10, 15, 20, 25, 30 or
 60 minutes) and a *Boost valve position* (0–100 %) on its device page, e.g.
 15 minutes for a large living room and 5 for a small bedroom. A wall
 thermostat counts down its own boost duration: set the same value there as on
-the radiator thermostats of the room. Decalcification
-time and valve limits are set with `cul_max.set_valve_config`. The thermostat
-cannot report these values, so they show as unknown until set here; the first
-write sends the factory settings for the rest. Details in the
+the radiator thermostats of the room. Decalcification day and hour, maximum
+valve opening and valve offset are on the device page of a radiator thermostat
+as well (or `cul_max.set_valve_config`). The values are always sent together,
+see [Thermostat settings](#thermostat-settings) for values that are still
+unknown. Details in the
 [extended guide](https://github.com/thnow/MAX-via-Cul/wiki/Services-and-Examples#boost-duration-and-valve-settings).
+
+### Thermostat settings
+
+The device page of a thermostat has its settings: comfort, eco and
+window-open temperature, window-open duration, minimum and maximum
+temperature, plus the boost and valve values above. A MAX! thermostat
+**cannot report its settings**, and they always travel in two fixed sets
+(temperatures, boost/valve) – so changing one value also writes the others of
+its set.
+
+- A value this integration has not written yet shows as **unknown**, for
+  example after pairing a device.
+- A change waits as long as other values of its set are still unknown, and a
+  notice under *Settings > System > Repairs* lists them. Set them once; the
+  change goes out as soon as all values are known, and the notice disappears.
+  Nothing is ever sent as a guess, so settings made elsewhere stay untouched.
+- `cul_max.set_temperature_config` and `cul_max.set_valve_config` behave the
+  same way: while values are unknown, the call has to include them.
+
+> **Moved from a MAX! Cube?** Devices paired before version 0.6.20 keep the
+> values stored so far as known – usually the factory settings after the reset,
+> or what you set here. If you changed settings in the Cube software and did not
+> reset the device, set all values of each thermostat once, so that Home
+> Assistant and the device agree.
 
 ### A bit warmer for now
 
@@ -368,6 +393,10 @@ and virtual contacts.
 
 Use `cul_max.import_topology` to restore that structure later.
 
+The file must be a `.json` file in the Home Assistant configuration directory
+(default `cul_max_topology.json`; subfolders are fine, hidden folders such as
+`.storage` are not) or in a directory listed in `allowlist_external_dirs`.
+
 ## Dashboard Cards
 
 The integration registers its cards automatically (Lovelace storage mode);
@@ -425,6 +454,11 @@ Most people only need the cards; the services are for automations and repairs.
 | Maintenance | `sync_time`, `wake_thermostats`, `export_topology`, `import_topology` |
 
 All services live in the `cul_max` domain (e.g. `cul_max.start_vacation`).
+
+Services that pair, link, group, create or delete devices, clean up or read and
+write topology files can only be called by administrators (automations and
+scripts are fine). The same applies to pairing and to cancelling queued commands
+in the cards.
 
 ## Troubleshooting
 
@@ -542,6 +576,28 @@ Repository layout:
 - no generated Python caches committed
 
 ## Changelog
+
+### Unreleased
+
+Fixes from the review for the HACS default store – thank you,
+[frenck](https://github.com/frenck)!
+
+- Settings are no longer sent with guessed values. A thermostat cannot report
+  its settings, and they always go out as a set: previously, changing one value
+  wrote the factory settings for unknown others. Unknown values now show as
+  unknown, and a change waits (with a notice under Repairs) until they are
+  given, see [Thermostat settings](#thermostat-settings). Values stored by
+  earlier versions stay known.
+- New settings on the device page: minimum and maximum temperature; for radiator
+  thermostats decalcification day and hour, maximum valve opening and valve
+  offset. `set_temperature_config` takes minimum and maximum temperature too.
+- Topology files can only be written and read as `.json` files in the
+  configuration directory (or an allowed external directory).
+- Pairing, links, groups, virtual devices, cleanup and topology files are
+  admin-only, as are pairing and cancelling queued commands in the cards.
+- Cleanup only touches the devices of its own CUL when several are set up.
+- A failed start (CUL not reachable) no longer leaves background tasks running
+  that pile up with every retry.
 
 ### 0.6.19
 

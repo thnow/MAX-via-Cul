@@ -282,6 +282,13 @@ class CulMaxClimate(ClimateEntity):
             return CulMaxError("command_no_answer", device=device)
         return CulMaxError("command_not_confirmed", device=device, command=description, error=err)
 
+    def _config_value(self, key: str) -> float | int | None:
+        """A stored configuration value, None while it is unknown."""
+        device = self._coordinator.get_device(self._address)
+        if device is None or key not in device.config_known:
+            return None
+        return getattr(device, key)
+
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         effective_week_profile = self._coordinator.get_effective_week_profile(self._address)
@@ -315,12 +322,14 @@ class CulMaxClimate(ClimateEntity):
             "expected_week_profile_temperature": self._coordinator.get_expected_week_profile_temperature(self._address),
             "group_id": self._device.group_id,
             "linked_partners": self._device.linked_partners,
-            "comfort_temperature": self._device.comfort_temperature,
-            "eco_temperature": self._device.eco_temperature,
-            "window_open_temperature": self._device.window_open_temperature,
-            "window_open_duration_min": self._device.window_open_duration,
-            "measurement_offset": self._device.measurement_offset,
-            # None = never written here; the device keeps its own value
+            # None = unknown (never written here); the device keeps its own value
+            "comfort_temperature": self._config_value("comfort_temperature"),
+            "eco_temperature": self._config_value("eco_temperature"),
+            "window_open_temperature": self._config_value("window_open_temperature"),
+            "window_open_duration_min": self._config_value("window_open_duration"),
+            "measurement_offset": self._config_value("measurement_offset"),
+            "minimum_temperature": self._config_value("minimum_temperature"),
+            "maximum_temperature": self._config_value("maximum_temperature"),
             "boost_duration_min": self._device.boost_duration,
             "boost_valve_position": self._device.boost_valve_position,
             **(

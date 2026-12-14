@@ -11,7 +11,7 @@ import json
 import socket
 import time
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -229,12 +229,15 @@ EXTERNAL_TEMP_HEARTBEAT = {"standard": 20 * 60.0, "extended": 8 * 60.0}
 EXTERNAL_TEMP_MIN_INTERVAL = {"standard": 5 * 60.0, "extended": 3 * 60.0}
 EXTERNAL_TEMP_TARGET_MIN_INTERVAL = 10.0
 
+# ConfigTemperatures: all seven values always travel in one telegram.
 TEMPERATURE_CONFIG_KEYS = (
     "comfort_temperature",
     "eco_temperature",
     "window_open_temperature",
     "window_open_duration",
     "measurement_offset",
+    "maximum_temperature",
+    "minimum_temperature",
 )
 TEMPERATURE_CONFIG_APPLY_DELAY = 5.0
 VALVE_CONFIG_KEYS = (
@@ -316,6 +319,10 @@ class KnownDevice:
     measurement_offset: float = 0.0
     window_open_temperature: float = 12.0
     window_open_duration: int = 15
+    # ConfigTemperatures values that are really known (written by this
+    # integration or entered by the user). Devices cannot report them, so
+    # the others above are only placeholders and are never sent.
+    config_known: list[str] = field(default_factory=list)
     last_state: dict[str, Any] = field(default_factory=dict)
     # Set when the device reports to an unknown address instead of this
     # central, i.e. it is still paired with another controller (old Cube).
@@ -1005,7 +1012,53 @@ class CulMaxCoordinator:
         device = self.get_device(address)
         if device is None:
             return None
+        if key in TEMPERATURE_CONFIG_KEYS and key not in device.config_known:
+            return None
         return getattr(device, key, None)
+
+    @staticmethod
+    def _missing_temperature_config(device: KnownDevice, given: dict[str, Any]) -> list[str]:
+        """ConfigTemperatures values that are neither given nor known."""
+        return [
+            key
+            for key in TEMPERATURE_CONFIG_KEYS
+            if given.get(key) is None and key not in device.config_known
+        ]
+
+    @staticmethod
+    def _missing_valve_config(device: KnownDevice, given: dict[str, Any]) -> list[str]:
+        """ConfigValve values that are neither given nor known.
+
+        A wall thermostat only uses the boost values.
+        """
+        required = (
+            BOOST_CONFIG_KEYS if device.device_type == DEVICE_WALL_THERMOSTAT else VALVE_CONFIG_KEYS
+        )
+        return [
+            key for key in required if given.get(key) is None and getattr(device, key) is None
+        ]
+
+    def _sync_config_incomplete_issue(self, address: str, missing: list[str]) -> None:
+        """Show which values a staged configuration change still waits for."""
+        issue_id = f"config_incomplete_{address}"
+        device = self.get_device(address)
+        if missing and device is not None:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                is_persistent=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="config_incomplete",
+                translation_placeholders={
+                    "name": device.name,
+                    "address": address,
+                    "missing": ", ".join(missing),
+                },
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     def get_raw_mode(self, address: str) -> int:
         """Return the last raw MAX! control mode of one climate device."""
@@ -1285,17 +1338,36 @@ class CulMaxCoordinator:
         except asyncio.CancelledError:
             return
         draft = self._config_drafts.get(address) or {}
-        fields = {key: draft.pop(key) for key in list(draft) if key in TEMPERATURE_CONFIG_KEYS}
-        valve_fields = {key: draft.pop(key) for key in list(draft) if key in VALVE_CONFIG_KEYS}
+        device = self.get_device(address)
+        batches: list[tuple[Callable[..., Awaitable[Any]], dict[str, Any]]] = []
+        missing: list[str] = []
+        for keys, send, find_missing in (
+            (TEMPERATURE_CONFIG_KEYS, self._async_send_temperature_config, self._missing_temperature_config),
+            (VALVE_CONFIG_KEYS, self.async_set_valve_config, self._missing_valve_config),
+        ):
+            values = {key: draft[key] for key in keys if key in draft}
+            if not values:
+                continue
+            still_missing = find_missing(device, values) if device is not None else []
+            if still_missing:
+                # Sending now would overwrite the unknown values on the
+                # device with guesses: wait until the user has given them.
+                missing.extend(still_missing)
+                continue
+            for key in values:
+                draft.pop(key)
+            batches.append((send, values))
+        if missing:
+            _LOGGER.info(
+                "Configuration of %s waits for unknown values: %s",
+                self._format_device_identity(address),
+                ", ".join(missing),
+            )
+        self._sync_config_incomplete_issue(address, missing)
         if not draft:
             self._config_drafts.pop(address, None)
         try:
-            for send, values in (
-                (self._async_send_temperature_config, fields),
-                (self.async_set_valve_config, valve_fields),
-            ):
-                if not values:
-                    continue
+            for send, values in batches:
                 try:
                     await send(address, **values)
                 except Exception as err:  # noqa: BLE001 - reported via diagnostics
@@ -1312,6 +1384,7 @@ class CulMaxCoordinator:
     async def async_discard_config_draft(self, address: str) -> None:
         """Discard all unsaved config values for one device."""
         normalized = address.upper()
+        self._sync_config_incomplete_issue(normalized, [])
         if normalized in self._config_drafts:
             del self._config_drafts[normalized]
             self._notify_week_profile_updated(normalized)
@@ -1346,26 +1419,13 @@ class CulMaxCoordinator:
                 if ordered_lines:
                     await self.async_set_week_profile(normalized, "\n".join(ordered_lines))
 
-        temp_fields = {
-            key: draft[key]
-            for key in (
-                "comfort_temperature",
-                "eco_temperature",
-                "window_open_temperature",
-                "window_open_duration",
-                "measurement_offset",
-            )
-            if key in draft
-        }
+        temp_fields = {key: draft[key] for key in TEMPERATURE_CONFIG_KEYS if key in draft}
         if temp_fields:
-            await self._async_send_temperature_config(
-                normalized,
-                comfort_temperature=temp_fields.get("comfort_temperature"),
-                eco_temperature=temp_fields.get("eco_temperature"),
-                window_open_temperature=temp_fields.get("window_open_temperature"),
-                window_open_duration=temp_fields.get("window_open_duration"),
-                measurement_offset=temp_fields.get("measurement_offset"),
-            )
+            await self._async_send_temperature_config(normalized, **temp_fields)
+        valve_fields = {key: draft[key] for key in VALVE_CONFIG_KEYS if key in draft}
+        if valve_fields:
+            await self.async_set_valve_config(normalized, **valve_fields)
+        self._sync_config_incomplete_issue(normalized, [])
 
         if normalized in self._config_drafts:
             del self._config_drafts[normalized]
@@ -3954,14 +4014,49 @@ class CulMaxCoordinator:
         window_open_temperature: float | None = None,
         window_open_duration: int | None = None,
         measurement_offset: float | None = None,
+        maximum_temperature: float | None = None,
+        minimum_temperature: float | None = None,
     ) -> None:
-        """Send one combined ConfigTemperatures command and persist the values."""
+        """Send one combined ConfigTemperatures command and persist the values.
+
+        The telegram always carries all seven values. Values not given keep
+        what this integration last wrote; if a value was never known, the
+        command is refused instead of overwriting the device with a guess.
+        """
         device = self.get_device(address)
         if device is None:
             raise CulMaxError("unknown_device", address=address)
         if device.device_type not in CLIMATE_DEVICE_TYPES:
             raise CulMaxError("no_temperature_config", address=address)
         self._require_paired_for_write(address)
+        given = {
+            "comfort_temperature": comfort_temperature,
+            "eco_temperature": eco_temperature,
+            "window_open_temperature": window_open_temperature,
+            "window_open_duration": window_open_duration,
+            "measurement_offset": measurement_offset,
+            "maximum_temperature": maximum_temperature,
+            "minimum_temperature": minimum_temperature,
+        }
+        missing = self._missing_temperature_config(device, given)
+        if missing:
+            raise CulMaxError(
+                "config_incomplete",
+                device=self._format_device_identity(address),
+                missing=", ".join(missing),
+            )
+        maximum = (
+            float(maximum_temperature)
+            if maximum_temperature is not None
+            else device.maximum_temperature
+        )
+        minimum = (
+            float(minimum_temperature)
+            if minimum_temperature is not None
+            else device.minimum_temperature
+        )
+        if minimum > maximum:
+            raise CulMaxError("temperature_range_invalid", minimum=minimum, maximum=maximum)
 
         comfort = (
             float(comfort_temperature)
@@ -3985,12 +4080,8 @@ class CulMaxCoordinator:
             else device.measurement_offset
         )
         payload_group_id = device.group_id
-        if (
-            measurement_offset is not None
-            and comfort_temperature is None
-            and eco_temperature is None
-            and window_open_temperature is None
-            and window_open_duration is None
+        if measurement_offset is not None and all(
+            value is None for key, value in given.items() if key != "measurement_offset"
         ):
             payload_group_id = 0
 
@@ -4003,8 +4094,8 @@ class CulMaxCoordinator:
             int(address, 16),
             comfort_temperature=comfort,
             eco_temperature=eco,
-            maximum_temperature=device.maximum_temperature,
-            minimum_temperature=device.minimum_temperature,
+            maximum_temperature=maximum,
+            minimum_temperature=minimum,
             measurement_offset=offset,
             window_open_temperature=window_open,
             window_open_duration=window_duration,
@@ -4021,6 +4112,10 @@ class CulMaxCoordinator:
             summary_bits.append(f"window_open_duration={window_duration}")
         if measurement_offset is not None:
             summary_bits.append(f"measurement_offset={offset:.1f}")
+        if maximum_temperature is not None:
+            summary_bits.append(f"maximum={maximum:.1f}")
+        if minimum_temperature is not None:
+            summary_bits.append(f"minimum={minimum:.1f}")
         summary = ", ".join(summary_bits) or "ConfigTemperatures"
         _LOGGER.info("ConfigTemperatures → %s: %s", label, summary)
         await self._set_last_command(address, f"ConfigTemperatures {summary}")
@@ -4039,6 +4134,9 @@ class CulMaxCoordinator:
         device.window_open_temperature = window_open
         device.window_open_duration = window_duration
         device.measurement_offset = offset
+        device.maximum_temperature = maximum
+        device.minimum_temperature = minimum
+        device.config_known = list(TEMPERATURE_CONFIG_KEYS)
         await self._save_devices()
         self._notify_diagnostics_updated(address)
 
@@ -4056,8 +4154,8 @@ class CulMaxCoordinator:
         """Write boost, decalcification and valve limits (ConfigValve).
 
         All six values travel in one telegram. Values not given keep what
-        this integration last wrote, otherwise the factory setting (the
-        device cannot report its current ones).
+        this integration last wrote. The device cannot report its current
+        ones, so values never written here must be given (no guessing).
 
         A wall thermostat takes the same telegram (as in FHEM), but only its
         boost values mean something: they set its own boost countdown.
@@ -4086,6 +4184,8 @@ class CulMaxCoordinator:
             if value is None:
                 value = getattr(device, key)
             if value is None:
+                # placeholder only: unknown values a device needs are refused
+                # below; a wall thermostat ignores the valve bytes
                 value = VALVE_CONFIG_DEFAULTS[key]
             values[key] = int(value)
         if values["boost_duration"] not in BOOST_DURATIONS:
@@ -4097,6 +4197,14 @@ class CulMaxCoordinator:
                 raise CulMaxError("valve_percent_invalid", value=values[key])
         if not 0 <= values["decalcification_day"] <= 6 or not 0 <= values["decalcification_hour"] <= 23:
             raise CulMaxError("decalcification_invalid")
+        # checked after the values, so a typo is reported first
+        missing = self._missing_valve_config(device, given)
+        if missing:
+            raise CulMaxError(
+                "config_incomplete",
+                device=self._format_device_identity(normalized),
+                missing=", ".join(missing),
+            )
 
         counter = self._next_counter()
         cmd = build_config_valve(counter, self.own_address, int(normalized, 16), **values)
@@ -4150,22 +4258,6 @@ class CulMaxCoordinator:
             timeout=CONFIG_ACK_TIMEOUT,
         )
         await self._update_device_state(normalized, {"display_actual_temperature": show_actual})
-
-    async def async_set_comfort_temperature(self, address: str, temperature: float) -> None:
-        """Write the comfort/day temperature into one thermostat."""
-        await self._async_send_temperature_config(address, comfort_temperature=temperature)
-
-    async def async_set_eco_temperature(self, address: str, temperature: float) -> None:
-        """Write the eco/night temperature into one thermostat."""
-        await self._async_send_temperature_config(address, eco_temperature=temperature)
-
-    async def async_set_window_open_temperature(self, address: str, temperature: float) -> None:
-        """Write the window-open temperature into one thermostat."""
-        await self._async_send_temperature_config(address, window_open_temperature=temperature)
-
-    async def async_set_window_open_duration(self, address: str, duration: int) -> None:
-        """Write the window-open duration into one thermostat."""
-        await self._async_send_temperature_config(address, window_open_duration=duration)
 
     async def _prepare_device_for_config(self, address: str) -> None:
         """Prepare a climate device for config writes.
@@ -7180,16 +7272,31 @@ class CulMaxCoordinator:
         }
 
     def _resolve_topology_path(self, path: str | None) -> Path:
-        """Resolve a topology JSON path relative to the HA config directory."""
+        """Resolve and check a topology JSON path (blocking, run in the executor).
+
+        Relative paths are taken from the HA config directory. Only .json
+        files are allowed, inside the config directory (not in hidden folders
+        such as .storage) or in an allowlisted external directory, so a typo
+        or a crafted path cannot overwrite configuration.yaml or other files.
+        """
         raw_path = (path or "cul_max_topology.json").strip()
-        resolved = Path(raw_path)
-        if not resolved.is_absolute():
-            resolved = Path(self.hass.config.path(raw_path))
-        return resolved
+        candidate = Path(raw_path)
+        if not candidate.is_absolute():
+            candidate = Path(self.hass.config.path(raw_path))
+        resolved = candidate.resolve()
+        config_dir = Path(self.hass.config.config_dir).resolve()
+        if resolved.suffix.lower() == ".json":
+            if resolved.is_relative_to(config_dir) and not any(
+                part.startswith(".") for part in resolved.relative_to(config_dir).parts
+            ):
+                return resolved
+            if self.hass.config.is_allowed_path(str(resolved)):
+                return resolved
+        raise CulMaxError("topology_path_not_allowed", path=raw_path)
 
     async def async_export_topology_to_file(self, path: str | None = None) -> str:
         """Write the current topology snapshot to a JSON file."""
-        resolved_path = self._resolve_topology_path(path)
+        resolved_path = await self.hass.async_add_executor_job(self._resolve_topology_path, path)
         snapshot = self.export_topology()
         await self.hass.async_add_executor_job(
             self._write_topology_file,
@@ -7200,7 +7307,7 @@ class CulMaxCoordinator:
 
     async def async_load_topology_from_file(self, path: str) -> dict[str, Any]:
         """Load a topology snapshot from a JSON file."""
-        resolved_path = self._resolve_topology_path(path)
+        resolved_path = await self.hass.async_add_executor_job(self._resolve_topology_path, path)
         return await self.hass.async_add_executor_job(self._read_topology_file, resolved_path)
 
     @staticmethod
@@ -7694,6 +7801,14 @@ class CulMaxCoordinator:
                 measurement_offset=float(d.get("measurement_offset", 0.0)),
                 window_open_temperature=float(d.get("window_open_temperature", 12.0)),
                 window_open_duration=int(d.get("window_open_duration", 15)),
+                # Stored before this field existed: the values were kept as
+                # known (they come from this integration or are the factory
+                # settings of a freshly paired device).
+                config_known=[
+                    key
+                    for key in d.get("config_known", TEMPERATURE_CONFIG_KEYS)
+                    if key in TEMPERATURE_CONFIG_KEYS
+                ],
                 last_state=d.get("last_state", {}),
                 last_time_sync_at=d.get("last_time_sync_at", ""),
                 last_reported_time=d.get("last_reported_time", ""),
@@ -7833,6 +7948,7 @@ class CulMaxCoordinator:
                     "measurement_offset": d.measurement_offset,
                     "window_open_temperature": d.window_open_temperature,
                     "window_open_duration": d.window_open_duration,
+                    "config_known": d.config_known,
                     "last_state": d.last_state,
                     "last_time_sync_at": d.last_time_sync_at,
                     "last_reported_time": d.last_reported_time,

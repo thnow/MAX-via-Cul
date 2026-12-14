@@ -97,6 +97,7 @@ def ws_queue_subscribe(hass: HomeAssistant, connection, msg: dict) -> None:
     _subscribe(hass, connection, msg, lambda c: c.get_queue_snapshot(), add_listener, 5.0)
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "cul_max/queue/cancel",
@@ -112,6 +113,7 @@ async def ws_queue_cancel(hass: HomeAssistant, connection, msg: dict) -> None:
     connection.send_result(msg["id"], {"removed": removed})
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "cul_max/queue/clear_device",
@@ -143,6 +145,7 @@ def ws_pairing_subscribe(hass: HomeAssistant, connection, msg: dict) -> None:
     )
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "cul_max/pairing/start",
@@ -158,6 +161,7 @@ async def ws_pairing_start(hass: HomeAssistant, connection, msg: dict) -> None:
     connection.send_result(msg["id"])
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {vol.Required("type"): "cul_max/pairing/stop", vol.Optional("entry_id"): str}
 )
@@ -169,6 +173,7 @@ async def ws_pairing_stop(hass: HomeAssistant, connection, msg: dict) -> None:
     connection.send_result(msg["id"])
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "cul_max/pairing/save",

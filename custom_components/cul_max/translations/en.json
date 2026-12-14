@@ -228,7 +228,7 @@
     },
     "set_temperature_config": {
       "name": "Set temperature configuration",
-      "description": "Writes the stored comfort, eco and window-open values of a thermostat or wall thermostat. Fields not given stay unchanged.",
+      "description": "Writes comfort, eco, window-open, offset and minimum/maximum values of a thermostat or wall thermostat. Fields not given keep the value last written by this integration. The device cannot report its settings: as long as a value is unknown (e.g. after pairing), the call must include it.",
       "fields": {
         "address": {
           "name": "Address",
@@ -261,6 +261,14 @@
         "measurement_offset": {
           "name": "Temperature offset",
           "description": "Offset of the internal temperature sensor in °C"
+        },
+        "minimum_temperature": {
+          "name": "Minimum temperature",
+          "description": "Lowest target temperature the thermostat accepts, in °C"
+        },
+        "maximum_temperature": {
+          "name": "Maximum temperature",
+          "description": "Highest target temperature the thermostat accepts, in °C"
         }
       }
     },
@@ -976,7 +984,7 @@
     },
     "set_valve_config": {
       "name": "Boost and valve settings",
-      "description": "Writes boost duration and valve position, decalcification time and valve limits into a radiator thermostat. Wall thermostats only take the boost values. Values left out keep what was last set here (otherwise the factory setting).",
+      "description": "Writes boost duration and valve position, decalcification time and valve limits into a radiator thermostat. Wall thermostats only take the boost values. Values left out keep what was last set here. The device cannot report its settings: as long as a value is unknown (e.g. after pairing), the call must include it.",
       "fields": {
         "entity_id": {
           "name": "Thermostat",
@@ -1293,12 +1301,25 @@
     },
     "decalcification_invalid": {
       "message": "Invalid decalcification time (weekday and full hour 0–23)."
+    },
+    "config_incomplete": {
+      "message": "{device}: these settings are unknown, because the device cannot report them. Give them once together with your change: {missing}"
+    },
+    "temperature_range_invalid": {
+      "message": "The minimum temperature ({minimum} °C) must not be above the maximum temperature ({maximum} °C)."
+    },
+    "topology_path_not_allowed": {
+      "message": "Topology files must be .json files inside the Home Assistant configuration directory (or in an allowed external directory), not {path}."
     }
   },
   "issues": {
     "paired_elsewhere": {
       "title": "{name} is still paired with another controller",
       "description": "The device {name} ({address}) reports to address {central} instead of this controller ({own_address}). Usually this is an old MAX! Cube the device is still paired with.\n\nAs long as this persists, the device ignores configuration from Home Assistant and repeats every message because the old controller does not answer (more radio traffic, shorter battery life). Linked thermostats usually still react.\n\nFix: factory reset the device and pair it again with `cul_max.start_pairing`. Its name and stored data are kept in Home Assistant. This notice disappears automatically once the device reports to this controller."
+    },
+    "config_incomplete": {
+      "title": "Settings of {name} wait for unknown values",
+      "description": "A changed setting of {name} ({address}) has not been sent yet. MAX! devices cannot report their settings, and the change is always sent together with other values that are still unknown: {missing}.\n\nSending would overwrite them on the device with guesses. Set the values shown as unknown on the device page once; the change is sent as soon as all values are known. Discarding the draft removes this notice."
     }
   },
   "entity": {
@@ -1402,6 +1423,21 @@
       },
       "boost_valve_position": {
         "name": "Boost valve position"
+      },
+      "minimum_temperature": {
+        "name": "Minimum temperature"
+      },
+      "maximum_temperature": {
+        "name": "Maximum temperature"
+      },
+      "max_valve_setting": {
+        "name": "Maximum valve opening"
+      },
+      "valve_offset": {
+        "name": "Valve offset"
+      },
+      "decalcification_hour": {
+        "name": "Decalcification hour"
       }
     },
     "button": {
@@ -1477,6 +1513,18 @@
         "state": {
           "target": "Target temperature",
           "actual": "Actual temperature"
+        }
+      },
+      "decalcification_day": {
+        "name": "Decalcification day",
+        "state": {
+          "saturday": "Saturday",
+          "sunday": "Sunday",
+          "monday": "Monday",
+          "tuesday": "Tuesday",
+          "wednesday": "Wednesday",
+          "thursday": "Thursday",
+          "friday": "Friday"
         }
       }
     }

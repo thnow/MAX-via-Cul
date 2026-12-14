@@ -16,6 +16,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -58,6 +59,27 @@ DAY_FIELD_TO_LABEL = {
     "saturday": "Sat",
     "sunday": "Sun",
 }
+
+# Services that pair devices, change links and groups, create or delete
+# devices or read and write files: only administrators may call them (calls
+# from automations and scripts, which carry no user, are allowed).
+ADMIN_SERVICES = frozenset({
+    "start_pairing",
+    "set_group_id",
+    "remove_group_id",
+    "add_link_partner",
+    "remove_link_partner",
+    "associate_devices",
+    "deassociate_devices",
+    "create_virtual_shutter_contact",
+    "delete_virtual_device",
+    "create_room_association",
+    "delete_room_association",
+    "rebuild_room_association",
+    "export_topology",
+    "import_topology",
+    "cleanup_superseded_devices",
+})
 
 SERVICE_NAMES: tuple[str, ...] = (
     "start_pairing",
@@ -441,7 +463,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: CulMaxConfigEntry) -> bo
     )
     await _async_migrate_shared_store(hass, entry)
 
-    if not await coordinator.async_setup():
+    try:
+        connected = await coordinator.async_setup()
+    except Exception:
+        await coordinator.async_shutdown()
+        raise
+    if not connected:
+        # async_setup() already started the worker, the loops and resumed
+        # vacations: stop them, or every retry would add another set.
+        await coordinator.async_shutdown()
         raise ConfigEntryNotReady(f"Cannot connect to CULFW at {host}:{port}")
 
     entry.runtime_data = coordinator
@@ -667,13 +697,18 @@ def _register_services(
                 # shown to the user in their language (exceptions.<key>)
                 raise ha_error(err) from err
 
-        hass.services.async_register(
-            DOMAIN,
-            service_name,
-            dispatch,
-            schema=full_schema,
-            supports_response=supports_response,
-        )
+        if service_name in ADMIN_SERVICES:
+            async_register_admin_service(
+                hass, DOMAIN, service_name, dispatch, full_schema, supports_response
+            )
+        else:
+            hass.services.async_register(
+                DOMAIN,
+                service_name,
+                dispatch,
+                schema=full_schema,
+                supports_response=supports_response,
+            )
 
     def _device_payload(address: str | None) -> dict[str, object] | None:
         """Return one compact, user-facing device descriptor."""
@@ -860,15 +895,10 @@ def _register_services(
             "window_open_temperature": call.data.get("window_open_temperature"),
             "window_open_duration": call.data.get("window_open_duration"),
             "measurement_offset": call.data.get("measurement_offset"),
+            "maximum_temperature": call.data.get("maximum_temperature"),
+            "minimum_temperature": call.data.get("minimum_temperature"),
         }
-        await coordinator._async_send_temperature_config(
-            address,
-            comfort_temperature=updates["comfort_temperature"],
-            eco_temperature=updates["eco_temperature"],
-            window_open_temperature=updates["window_open_temperature"],
-            window_open_duration=updates["window_open_duration"],
-            measurement_offset=updates["measurement_offset"],
-        )
+        await coordinator._async_send_temperature_config(address, **updates)
         device = coordinator.get_device(address)
         return {
             "device": _device_payload(address),
@@ -878,6 +908,8 @@ def _register_services(
             "window_open_temperature": device.window_open_temperature if device else None,
             "window_open_duration": device.window_open_duration if device else None,
             "measurement_offset": device.measurement_offset if device else None,
+            "maximum_temperature": device.maximum_temperature if device else None,
+            "minimum_temperature": device.minimum_temperature if device else None,
         }
 
 
@@ -1408,6 +1440,8 @@ def _register_services(
             else:
                 _LOGGER.error("import_topology: missing path or topology_json")
                 return
+        except CulMaxError:
+            raise  # e.g. a path outside the config directory: tell the caller
         except (OSError, json.JSONDecodeError, ValueError) as err:
             _LOGGER.error("import_topology: could not load topology snapshot: %s", err)
             return
@@ -1456,7 +1490,9 @@ def _register_services(
         entity_registry = er.async_get(hass)
         device_registry = dr.async_get(hass)
         orphaned_addresses: list[str] = []
-        for device_entry in list(device_registry.devices.values()):
+        # Only this gateway's registry entries: with several CULs, the devices
+        # of the other gateways are unknown to this coordinator, not orphaned.
+        for device_entry in dr.async_entries_for_config_entry(device_registry, entry_id):
             cul_max_addresses = [
                 identifier[1]
                 for identifier in device_entry.identifiers
@@ -1538,7 +1574,7 @@ def _register_services(
         if remove_registry_entries:
             to_remove = [
                 entry.entity_id
-                for entry in list(entity_registry.entities.values())
+                for entry in er.async_entries_for_config_entry(entity_registry, entry_id)
                 if entry.platform == DOMAIN
                 and any(
                     entry.unique_id.startswith(f"{DOMAIN}_{address}_")
@@ -1685,6 +1721,8 @@ def _register_services(
             vol.Optional("window_open_temperature"): vol.All(vol.Coerce(float), vol.Range(min=4.5, max=30.5)),
             vol.Optional("window_open_duration"): vol.All(vol.Coerce(int), vol.Range(min=0, max=60)),
             vol.Optional("measurement_offset"): vol.All(vol.Coerce(float), vol.Range(min=-3.5, max=3.5)),
+            vol.Optional("maximum_temperature"): vol.All(vol.Coerce(float), vol.Range(min=4.5, max=30.5)),
+            vol.Optional("minimum_temperature"): vol.All(vol.Coerce(float), vol.Range(min=4.5, max=30.5)),
         }),
         supports_response=SupportsResponse.OPTIONAL,
     )

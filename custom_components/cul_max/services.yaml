@@ -47,7 +47,8 @@ set_device_name:
 set_valve_config:
   name: Boost and valve settings
   description: Writes boost duration and valve position, decalcification time and valve limits into a radiator
-    thermostat. Wall thermostats only take the boost values. Values left out keep what was last set here (otherwise the factory setting).
+    thermostat. Wall thermostats only take the boost values. Values left out keep what was last set here. The
+    device cannot report its settings, so a value that is still unknown (e.g. after pairing) must be given.
   fields:
     entity_id:
       name: Thermostat
@@ -338,8 +339,9 @@ set_group_id:
           mode: box
 set_temperature_config:
   name: Set temperature configuration
-  description: Writes the stored comfort, eco and window-open values of a thermostat or wall thermostat.
-    Fields not given stay unchanged.
+  description: Writes comfort, eco, window-open, offset and minimum/maximum values of a thermostat or
+    wall thermostat. Fields not given keep the value last written by this integration. The device
+    cannot report its settings, so a value that is still unknown (e.g. after pairing) must be given.
   fields:
     address:
       name: Address
@@ -406,6 +408,26 @@ set_temperature_config:
         number:
           min: -3.5
           max: 3.5
+          step: 0.5
+          mode: box
+          unit_of_measurement: °C
+    minimum_temperature:
+      name: Minimum temperature
+      description: Lowest target temperature the thermostat accepts, in °C
+      selector:
+        number:
+          min: 4.5
+          max: 30.5
+          step: 0.5
+          mode: box
+          unit_of_measurement: °C
+    maximum_temperature:
+      name: Maximum temperature
+      description: Highest target temperature the thermostat accepts, in °C
+      selector:
+        number:
+          min: 4.5
+          max: 30.5
           step: 0.5
           mode: box
           unit_of_measurement: °C

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from collections.abc import Callable
 
 from homeassistant.components.number import (
     NumberDeviceClass,
@@ -10,7 +9,7 @@ from homeassistant.components.number import (
     NumberEntityDescription,
     NumberMode,
 )
-from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -19,6 +18,7 @@ from .errors import ha_error
 from . import CulMaxConfigEntry
 from .const import (
     CLIMATE_DEVICE_TYPES,
+    DEVICE_WALL_THERMOSTAT,
     DOMAIN,
 )
 from .coordinator import CulMaxCoordinator, KnownDevice
@@ -29,10 +29,12 @@ from .protocol import MaxMessage
 class CulMaxNumberDescription(NumberEntityDescription):
     """Describes one MAX! config number entity."""
 
-    getter: Callable[[KnownDevice], float | None]
-    setter: Callable[[CulMaxCoordinator, str, float], object]
+    # valve settings: only radiator thermostats have a valve
+    radiator_only: bool = False
 
 
+# Devices cannot report these values: an entity shows "unknown" until the
+# value was written by this integration or entered here.
 NUMBER_TYPES: tuple[CulMaxNumberDescription, ...] = (
     CulMaxNumberDescription(
         key="comfort_temperature",
@@ -43,8 +45,6 @@ NUMBER_TYPES: tuple[CulMaxNumberDescription, ...] = (
         mode=NumberMode.BOX,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=NumberDeviceClass.TEMPERATURE,
-        getter=lambda device: device.comfort_temperature,
-        setter=lambda coordinator, address, value: coordinator.async_set_comfort_temperature(address, value),
     ),
     CulMaxNumberDescription(
         key="eco_temperature",
@@ -55,8 +55,6 @@ NUMBER_TYPES: tuple[CulMaxNumberDescription, ...] = (
         mode=NumberMode.BOX,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=NumberDeviceClass.TEMPERATURE,
-        getter=lambda device: device.eco_temperature,
-        setter=lambda coordinator, address, value: coordinator.async_set_eco_temperature(address, value),
     ),
     CulMaxNumberDescription(
         key="window_open_temperature",
@@ -67,8 +65,6 @@ NUMBER_TYPES: tuple[CulMaxNumberDescription, ...] = (
         mode=NumberMode.BOX,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=NumberDeviceClass.TEMPERATURE,
-        getter=lambda device: device.window_open_temperature,
-        setter=lambda coordinator, address, value: coordinator.async_set_window_open_temperature(address, value),
     ),
     CulMaxNumberDescription(
         key="window_open_duration",
@@ -78,9 +74,26 @@ NUMBER_TYPES: tuple[CulMaxNumberDescription, ...] = (
         native_step=5,
         mode=NumberMode.BOX,
         native_unit_of_measurement="min",
-        device_class=None,
-        getter=lambda device: float(device.window_open_duration),
-        setter=lambda coordinator, address, value: coordinator.async_set_window_open_duration(address, int(value)),
+    ),
+    CulMaxNumberDescription(
+        key="minimum_temperature",
+        translation_key="minimum_temperature",
+        native_min_value=4.5,
+        native_max_value=30.5,
+        native_step=0.5,
+        mode=NumberMode.BOX,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=NumberDeviceClass.TEMPERATURE,
+    ),
+    CulMaxNumberDescription(
+        key="maximum_temperature",
+        translation_key="maximum_temperature",
+        native_min_value=4.5,
+        native_max_value=30.5,
+        native_step=0.5,
+        mode=NumberMode.BOX,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=NumberDeviceClass.TEMPERATURE,
     ),
     CulMaxNumberDescription(
         key="boost_valve_position",
@@ -91,13 +104,46 @@ NUMBER_TYPES: tuple[CulMaxNumberDescription, ...] = (
         native_step=5,
         mode=NumberMode.BOX,
         native_unit_of_measurement=PERCENTAGE,
-        device_class=None,
-        getter=lambda device: device.boost_valve_position,
-        setter=lambda coordinator, address, value: coordinator.async_set_valve_config(
-            address, boost_valve_position=int(value)
-        ),
+    ),
+    CulMaxNumberDescription(
+        key="max_valve_setting",
+        translation_key="max_valve_setting",
+        icon="mdi:valve",
+        native_min_value=0,
+        native_max_value=100,
+        native_step=1,
+        mode=NumberMode.BOX,
+        native_unit_of_measurement=PERCENTAGE,
+        radiator_only=True,
+    ),
+    CulMaxNumberDescription(
+        key="valve_offset",
+        translation_key="valve_offset",
+        icon="mdi:valve",
+        native_min_value=0,
+        native_max_value=100,
+        native_step=1,
+        mode=NumberMode.BOX,
+        native_unit_of_measurement=PERCENTAGE,
+        radiator_only=True,
+    ),
+    CulMaxNumberDescription(
+        key="decalcification_hour",
+        translation_key="decalcification_hour",
+        icon="mdi:clock-outline",
+        native_min_value=0,
+        native_max_value=23,
+        native_step=1,
+        mode=NumberMode.BOX,
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        radiator_only=True,
     ),
 )
+
+
+def _descriptions(device: KnownDevice) -> tuple[CulMaxNumberDescription, ...]:
+    is_wall = device.device_type == DEVICE_WALL_THERMOSTAT
+    return tuple(d for d in NUMBER_TYPES if not (is_wall and d.radiator_only))
 
 
 async def async_setup_entry(
@@ -113,7 +159,7 @@ async def async_setup_entry(
     for device in coordinator.get_all_devices():
         if device.device_type not in CLIMATE_DEVICE_TYPES:
             continue
-        for description in NUMBER_TYPES:
+        for description in _descriptions(device):
             entity = CulMaxConfigNumber(coordinator, device, description)
             entities.append(entity)
             known_ids.add(entity.unique_id)
@@ -124,7 +170,7 @@ async def async_setup_entry(
         if device is None or device.device_type not in CLIMATE_DEVICE_TYPES:
             return
         new_entities: list[NumberEntity] = []
-        for description in NUMBER_TYPES:
+        for description in _descriptions(device):
             entity = CulMaxConfigNumber(coordinator, device, description)
             if entity.unique_id in known_ids:
                 continue
@@ -183,8 +229,6 @@ class CulMaxConfigNumber(NumberEntity):
             self._address,
             self.entity_description.key,
         )
-        if value is None:
-            value = self.entity_description.getter(self._device)
         self._attr_native_value = value
 
     @callback

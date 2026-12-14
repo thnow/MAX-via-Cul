@@ -46,6 +46,8 @@ def _thermostat_selects(coordinator: CulMaxCoordinator, device: KnownDevice) -> 
     entities: list[SelectEntity] = [CulMaxBoostDurationSelect(coordinator, device)]
     if device.device_type == DEVICE_WALL_THERMOSTAT:
         entities.append(CulMaxDisplaySelect(coordinator, device))
+    else:
+        entities.append(CulMaxDecalcificationDaySelect(coordinator, device))
     return entities
 
 
@@ -124,6 +126,49 @@ class CulMaxBoostDurationSelect(SelectEntity):
             )
         except ValueError as err:
             raise ha_error(err) from err
+        self.async_write_ha_state()
+
+
+# MAX! day index: 0 = Saturday … 6 = Friday
+DECALCIFICATION_DAYS = ("saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday")
+
+
+class CulMaxDecalcificationDaySelect(SelectEntity):
+    """Weekday of the weekly valve run against calcification (ConfigValve).
+
+    Unknown until set here: the thermostat cannot report its value.
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "decalcification_day"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:calendar-refresh"
+    _attr_options = list(DECALCIFICATION_DAYS)
+
+    def __init__(self, coordinator: CulMaxCoordinator, device: KnownDevice) -> None:
+        self._coordinator = coordinator
+        self._address = device.address
+        self._attr_unique_id = f"{DOMAIN}_{device.address}_decalcification_day"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, device.address)})
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            self._coordinator.add_diagnostic_listener(self._address, self._on_update)
+        )
+
+    @callback
+    def _on_update(self) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def current_option(self) -> str | None:
+        value = self._coordinator.get_temperature_config_value(self._address, "decalcification_day")
+        return None if value is None else DECALCIFICATION_DAYS[int(value)]
+
+    async def async_select_option(self, option: str) -> None:
+        await self._coordinator.async_set_temperature_config_draft(
+            self._address, "decalcification_day", DECALCIFICATION_DAYS.index(option)
+        )
         self.async_write_ha_state()
 
 
