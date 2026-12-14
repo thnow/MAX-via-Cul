@@ -1319,7 +1319,17 @@
     },
     "config_incomplete": {
       "title": "Einstellungen von {name} warten auf unbekannte Werte",
-      "description": "Eine geänderte Einstellung von {name} ({address}) wurde noch nicht gesendet. MAX!-Geräte können ihre Einstellungen nicht melden, und die Änderung geht immer zusammen mit weiteren Werten raus, die noch unbekannt sind: {missing}.\n\nBeim Senden würden sie auf dem Gerät mit geratenen Werten überschrieben. Setze die als unbekannt angezeigten Werte einmal auf der Geräteseite; die Änderung wird gesendet, sobald alle Werte bekannt sind. Verwirfst du den Entwurf, verschwindet dieser Hinweis."
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Werkseinstellungen für {name} übernehmen?",
+            "description": "Eine geänderte Einstellung von {name} ({address}) wurde noch nicht gesendet. MAX!-Geräte können ihre Einstellungen nicht melden, und die Änderung geht immer zusammen mit weiteren Werten raus, die noch unbekannt sind. Geratene Werte könnten überschreiben, was auf dem Gerät eingestellt ist.\n\nDie meisten Geräte laufen noch mit den Werkseinstellungen. Mit Absenden geht die Änderung zusammen mit den Werkseinstellungen für die unbekannten Werte raus:\n\n{factory}\n\nTu das nur, wenn du diese Einstellungen nicht anderswo geändert hast (z. B. in der MAX!-Cube-Software). Sonst schließe diesen Dialog und setze die als unbekannt angezeigten Werte selbst auf der Geräteseite – die Änderung wird gesendet, sobald alle Werte bekannt sind. *Entwurf verwerfen* verwirft die Änderung und entfernt diesen Hinweis."
+          }
+        },
+        "abort": {
+          "nothing_pending": "Es wartet nichts mehr: Die Änderung wurde gesendet oder verworfen."
+        }
+      }
     }
   },
   "entity": {

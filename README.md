@@ -298,9 +298,11 @@ its set.
 - A value this integration has not written yet shows as **unknown**, for
   example after pairing a device.
 - A change waits as long as other values of its set are still unknown, and a
-  notice under *Settings > System > Repairs* lists them. Set them once; the
-  change goes out as soon as all values are known, and the notice disappears.
-  Nothing is ever sent as a guess, so settings made elsewhere stay untouched.
+  notice under *Settings > System > Repairs* lists them. Most devices still run
+  the factory settings: **Fix** in that notice sends the change with the
+  factory settings for the unknown values. Or set them yourself; the change
+  goes out as soon as all values are known, and the notice disappears. Nothing
+  is sent as a guess without your OK, so settings made elsewhere stay untouched.
 - `cul_max.set_temperature_config` and `cul_max.set_valve_config` behave the
   same way: while values are unknown, the call has to include them.
 
@@ -586,7 +588,8 @@ Fixes from the review for the HACS default store – thank you,
   its settings, and they always go out as a set: previously, changing one value
   wrote the factory settings for unknown others. Unknown values now show as
   unknown, and a change waits (with a notice under Repairs) until they are
-  given, see [Thermostat settings](#thermostat-settings). Values stored by
+  given – or until you accept the factory settings for them with **Fix** in
+  that notice, see [Thermostat settings](#thermostat-settings). Values stored by
   earlier versions stay known.
 - New settings on the device page: minimum and maximum temperature; for radiator
   thermostats decalcification day and hour, maximum valve opening and valve

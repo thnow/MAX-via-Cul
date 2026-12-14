@@ -108,3 +108,46 @@ async def test_devices_stored_before_the_change_keep_their_values(hass, coordina
     again = CulMaxCoordinator(hass, "fake-cul", 2323, own_address=OWN)
     await again._load_devices()
     assert again.get_temperature_config_value(KIDS, "comfort_temperature") is None
+
+
+async def test_factory_settings_only_when_the_user_accepts_them(hass, coordinator, fake_cul, monkeypatch) -> None:
+    """Repair notice → "Fix": the waiting change goes out with factory settings."""
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.helpers import issue_registry as ir
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    import custom_components.cul_max.coordinator as coord_mod
+    from custom_components.cul_max import repairs
+    from custom_components.cul_max.const import DOMAIN, MSG_CONFIG_VALVE
+
+    monkeypatch.setattr(coord_mod, "TEMPERATURE_CONFIG_APPLY_DELAY", 0.05)
+    entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    entry.add_to_hass(hass)
+    entry.runtime_data = coordinator
+
+    await coordinator.async_set_temperature_config_draft(KIDS, "boost_duration", 10)
+    await coordinator.async_set_temperature_config_draft(KIDS, "comfort_temperature", 22.0)
+    await coordinator._temp_apply_tasks[KIDS]
+    issue_id = f"config_incomplete_{KIDS}"
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert issue.is_fixable
+    assert "decalcification_day = saturday" in issue.translation_placeholders["factory"]
+    assert "eco_temperature = 17.0" in issue.translation_placeholders["factory"]
+
+    flow = await repairs.async_create_fix_flow(hass, issue_id, issue.data)
+    flow.hass, flow.handler, flow.issue_id = hass, DOMAIN, issue_id
+    form = await flow.async_step_init()
+    assert form["type"] == "form"
+    assert config_telegrams(fake_cul) == []  # showing the dialog sends nothing
+
+    done = await flow.async_step_confirm({})
+    assert done["type"] == "create_entry"
+    assert len(config_telegrams(fake_cul)) == 1
+    assert [p.raw[22:] for p in fake_cul.on_air_to(KIDS) if p.msg_type == MSG_CONFIG_VALVE] == ["500CFF00"]  # 10 min, 80 %, Sat 12:00, 100 %, 0 %
+    device = coordinator.get_device(KIDS)
+    assert (device.comfort_temperature, device.eco_temperature, device.boost_duration) == (22.0, 17.0, 10)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+    # A second "Fix" (e.g. an old browser tab) has nothing left to do.
+    again = await flow.async_step_confirm({})
+    assert again["type"] == "abort"

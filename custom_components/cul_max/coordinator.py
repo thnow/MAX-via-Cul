@@ -239,6 +239,16 @@ TEMPERATURE_CONFIG_KEYS = (
     "maximum_temperature",
     "minimum_temperature",
 )
+# Factory settings of a MAX! thermostat (and of the MAX! software).
+TEMPERATURE_CONFIG_DEFAULTS = {
+    "comfort_temperature": 21.0,
+    "eco_temperature": 17.0,
+    "window_open_temperature": 12.0,
+    "window_open_duration": 15,
+    "measurement_offset": 0.0,
+    "maximum_temperature": 30.5,
+    "minimum_temperature": 4.5,
+}
 TEMPERATURE_CONFIG_APPLY_DELAY = 5.0
 VALVE_CONFIG_KEYS = (
     "boost_duration",
@@ -1043,11 +1053,13 @@ class CulMaxCoordinator:
         issue_id = f"config_incomplete_{address}"
         device = self.get_device(address)
         if missing and device is not None:
+            defaults = {**TEMPERATURE_CONFIG_DEFAULTS, **VALVE_CONFIG_DEFAULTS}
             ir.async_create_issue(
                 self.hass,
                 DOMAIN,
                 issue_id,
-                is_fixable=False,
+                # "Fix" offers to accept the factory settings for them
+                is_fixable=True,
                 is_persistent=False,
                 severity=ir.IssueSeverity.WARNING,
                 translation_key="config_incomplete",
@@ -1055,7 +1067,12 @@ class CulMaxCoordinator:
                     "name": device.name,
                     "address": address,
                     "missing": ", ".join(missing),
+                    "factory": ", ".join(
+                        f"{key} = {'saturday' if key == 'decalcification_day' else defaults[key]}"
+                        for key in missing
+                    ),
                 },
+                data={"address": address},
             )
         else:
             ir.async_delete_issue(self.hass, DOMAIN, issue_id)
@@ -1337,6 +1354,53 @@ class CulMaxCoordinator:
             await asyncio.sleep(TEMPERATURE_CONFIG_APPLY_DELAY)
         except asyncio.CancelledError:
             return
+        await self._apply_staged_config(address)
+
+    def _missing_for_draft(self, address: str) -> list[str]:
+        """Unknown values that the staged changes of one device wait for."""
+        draft = self._config_drafts.get(address) or {}
+        device = self.get_device(address)
+        if device is None:
+            return []
+        missing: list[str] = []
+        for keys, find_missing in (
+            (TEMPERATURE_CONFIG_KEYS, self._missing_temperature_config),
+            (VALVE_CONFIG_KEYS, self._missing_valve_config),
+        ):
+            values = {key: draft[key] for key in keys if key in draft}
+            if values:
+                missing.extend(find_missing(device, values))
+        return missing
+
+    def factory_settings_for_missing(self, address: str) -> dict[str, float | int]:
+        """Factory settings of the values a staged change waits for."""
+        defaults = {**TEMPERATURE_CONFIG_DEFAULTS, **VALVE_CONFIG_DEFAULTS}
+        return {key: defaults[key] for key in self._missing_for_draft(address.upper())}
+
+    async def async_apply_factory_settings_for_missing(self, address: str) -> dict[str, float | int]:
+        """Fill the values a staged change waits for with factory settings and send.
+
+        Only on the user's explicit request (repair notice): the device's real
+        values are unknown, the user accepts the factory settings for them.
+        """
+        normalized = address.upper()
+        filled = self.factory_settings_for_missing(normalized)
+        if not filled:
+            return {}
+        self._config_drafts.setdefault(normalized, {}).update(filled)
+        task = self._temp_apply_tasks.pop(normalized, None)
+        if task is not None and not task.done():
+            task.cancel()
+        _LOGGER.info(
+            "Factory settings accepted for %s: %s",
+            self._format_device_identity(normalized),
+            ", ".join(f"{key}={value}" for key, value in filled.items()),
+        )
+        await self._apply_staged_config(normalized)
+        return filled
+
+    async def _apply_staged_config(self, address: str) -> None:
+        """Send the staged configuration sets of one device that are complete."""
         draft = self._config_drafts.get(address) or {}
         device = self.get_device(address)
         batches: list[tuple[Callable[..., Awaitable[Any]], dict[str, Any]]] = []

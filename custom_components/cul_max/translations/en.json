@@ -1319,7 +1319,17 @@
     },
     "config_incomplete": {
       "title": "Settings of {name} wait for unknown values",
-      "description": "A changed setting of {name} ({address}) has not been sent yet. MAX! devices cannot report their settings, and the change is always sent together with other values that are still unknown: {missing}.\n\nSending would overwrite them on the device with guesses. Set the values shown as unknown on the device page once; the change is sent as soon as all values are known. Discarding the draft removes this notice."
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Use factory settings for {name}?",
+            "description": "A changed setting of {name} ({address}) has not been sent yet. MAX! devices cannot report their settings, and the change always goes out together with other values that are still unknown. Sending them as guesses could overwrite what is set on the device.\n\nMost devices still have the factory settings. Submit to send the change with the factory settings for the unknown values:\n\n{factory}\n\nOnly do this if you did not change these settings elsewhere (e.g. in the MAX! Cube software). Otherwise close this dialog and set the values shown as unknown on the device page yourself – the change is sent as soon as all values are known. *Discard draft* drops the change and removes this notice."
+          }
+        },
+        "abort": {
+          "nothing_pending": "Nothing waits any more: the change was sent or discarded."
+        }
+      }
     }
   },
   "entity": {
