@@ -579,7 +579,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.20
 
 Fixes from the review for the HACS default store – thank you,
 [frenck](https://github.com/frenck)!
