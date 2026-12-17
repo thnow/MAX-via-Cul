@@ -574,7 +574,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.21
 
 - MAX! via CUL is in the HACS default store now – thank you,
   [frenck](https://github.com/frenck)! Install it through the HACS search.
