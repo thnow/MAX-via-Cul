@@ -87,3 +87,15 @@ async def test_weak_signal_shows_in_the_topology(hass, coordinator) -> None:
     svg = coordinator.render_topology()
     assert "0A0003 · -94 dBm" in svg
     assert "weak signal (-94 dBm)" in svg
+
+
+def test_topology_ident_line_fits_node() -> None:
+    """Address · serial · dBm is squeezed to the node width, short lines are not."""
+    from custom_components.cul_max import topology
+
+    long_node = topology.TopologyNode(
+        key="0A0003", room="Bad", kind="thermostat", name="T", ident="0A0003 · KEQ0000003 · -94 dBm"
+    )
+    short_node = topology.TopologyNode(key="0A0004", room="Bad", kind="thermostat", name="T", ident="0A0004")
+    svg = topology.render_topology_svg([long_node, short_node], [], title="T")
+    assert svg.count(f'textLength="{topology.IDENT_WIDTH}"') == 1

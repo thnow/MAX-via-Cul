@@ -10,6 +10,8 @@ COLUMNS = 3
 NODE_WIDTH = 158
 NODE_HEIGHT = 64  # name, status, address/serial
 NODE_GAP = 10
+IDENT_FONT_SIZE = 10.5
+IDENT_WIDTH = NODE_WIDTH - 18  # 9 px padding on each side
 ROOM_HEADER = 36
 LEFT_X = 14
 BRACKET_SPACE = 36  # room for wall-thermostat brackets right of the devices
@@ -333,9 +335,16 @@ def render_topology_svg(
                     f"{escape(_short(node.status, 26))}</text>"
                 )
             if node.ident:
+                ident = _short(node.ident, 28)
+                # Monospace glyphs are about 0.6 em wide; squeeze lines that
+                # would run past the node border (address · serial · dBm).
+                fit = ""
+                if len(ident) * IDENT_FONT_SIZE * 0.6 > IDENT_WIDTH:
+                    fit = f' textLength="{IDENT_WIDTH}" lengthAdjust="spacingAndGlyphs"'
                 out.append(
-                    f'<text x="{x + 9}" y="{y0 + 50}" font-size="10.5" font-family="ui-monospace, Menlo, Consolas, monospace" '
-                    f'fill="{COLORS["muted"]}">{escape(_short(node.ident, 28))}</text>'
+                    f'<text x="{x + 9}" y="{y0 + 50}" font-size="{IDENT_FONT_SIZE}" '
+                    f'font-family="ui-monospace, Menlo, Consolas, monospace"{fit} '
+                    f'fill="{COLORS["muted"]}">{escape(ident)}</text>'
                 )
             line_y = y0 + 50 + LINE_HEIGHT
             for text, colour in _note_lines(node):
