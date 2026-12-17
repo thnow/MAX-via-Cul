@@ -61,6 +61,10 @@ DEFAULT_PORT = 2323
 # Init sequence mirrors FHEM CUL.pm rfmode=MAX: "Zr"
 CULFW_CMD_VERSION  = "V\n"
 CULFW_CMD_MORITZ_RX = "Zr\n"   # Activate MAX!/Moritz RF receive mode
+# Report flags: 0x01 known messages, 0x20 append the RSSI byte to each
+# received telegram (as FHEM and eq3_max use it).
+CULFW_CMD_REPORT_RSSI = "X21\n"
+CULFW_REPORT_RSSI = 0x20
 CULFW_CMD_SEND = "Zs"            # Prefix for sending a MAX! packet
 
 # MAX! Message types (single hex byte)

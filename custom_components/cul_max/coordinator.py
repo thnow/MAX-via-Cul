@@ -11,6 +11,7 @@ import json
 import socket
 import time
 import logging
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -33,6 +34,8 @@ from .errors import CulMaxError
 from .const import (
     EVENT_PUSH_BUTTON,
     CULFW_CMD_MORITZ_RX,
+    CULFW_CMD_REPORT_RSSI,
+    CULFW_REPORT_RSSI,
     DEFAULT_OWN_ADDRESS,
     DEFAULT_PORT,
     DOMAIN,
@@ -98,6 +101,7 @@ from .protocol import (
     decode_wall_thermostat_control,
     is_ack_nack,
     parse_credit_report,
+    parse_report_flags,
     thermostat_state_from_dict,
     WALL_CONTROL_STATE_FIELDS,
     decode_push_button_state,
@@ -250,6 +254,13 @@ TEMPERATURE_CONFIG_DEFAULTS = {
     "minimum_temperature": 4.5,
 }
 TEMPERATURE_CONFIG_APPLY_DELAY = 5.0
+# Signal strength: mean of the last telegrams (a single value jumps by a few dB).
+SIGNAL_SAMPLES = 10
+# Below this (mean, at the CUL) a device is marked in the topology picture;
+# the CC1101 receives down to about -100 dBm, below -90 telegrams get lost.
+WEAK_SIGNAL_DBM = -90.0
+# At most this often: setting the culfw report flags again after a restart.
+REPORT_FLAGS_RESTORE_INTERVAL = 60.0
 VALVE_CONFIG_KEYS = (
     "boost_duration",
     "boost_valve_position",
@@ -333,6 +344,10 @@ class KnownDevice:
     # integration or entered by the user). Devices cannot report them, so
     # the others above are only placeholders and are never sent.
     config_known: list[str] = field(default_factory=list)
+    # Signal strength at the CUL in dBm: mean of the last telegrams and the
+    # latest one (None until culfw reported one).
+    rssi: float | None = None
+    rssi_last: float | None = None
     last_state: dict[str, Any] = field(default_factory=dict)
     # Set when the device reports to an unknown address instead of this
     # central, i.e. it is still paired with another controller (old Cube).
@@ -727,6 +742,8 @@ class CulMaxCoordinator:
         self._pending_climate_config: dict[str, list[PendingClimateCommand]] = {}
         self._pending_climate_tasks: dict[str, asyncio.Task] = {}
         self._config_drafts: dict[str, dict[str, Any]] = {}
+        self._signal_samples: dict[str, deque[float]] = {}
+        self._report_flags_restored_at = -REPORT_FLAGS_RESTORE_INTERVAL
         self._cul_credit_estimate: float = CUL_CREDIT_DEFAULT_MAX / 2
         self._cul_credit_updated_at: float = 0.0
         self._cul_credit_max: float = CUL_CREDIT_DEFAULT_MAX
@@ -1534,6 +1551,62 @@ class CulMaxCoordinator:
             return True
         return False
 
+    async def _send_init_commands(self) -> None:
+        """culfw settings for MAX!: report flags, receive mode, auto-ACKs.
+
+        culfw forgets all of them when it restarts.
+        """
+        # Report flags: append the RSSI byte to every received telegram.
+        _LOGGER.info("CUL TX: %s", CULFW_CMD_REPORT_RSSI.strip())
+        await self._send_raw(CULFW_CMD_REPORT_RSSI, init=True)
+        await asyncio.sleep(0.1)
+        _LOGGER.info("CUL TX: %s", CULFW_CMD_MORITZ_RX.strip())
+        await self._send_raw(CULFW_CMD_MORITZ_RX, init=True)
+        await asyncio.sleep(0.1)
+        # Let culfw ACK ShutterContactState / SetTemperature / PushButton
+        # telegrams addressed to us right in firmware (20 ms, no preamble),
+        # like FHEM does. Without it wall thermostats repeat each
+        # SetTemperature to the central three times and contacts never get
+        # their ACK.
+        auto_ack = f"Za{self.own_address:06X}\n"
+        _LOGGER.info("CUL TX: %s", auto_ack.strip())
+        await self._send_raw(auto_ack, init=True)
+        await asyncio.sleep(0.1)
+        # Virtual wall thermostat: culfw ACKs SetTemperature telegrams that
+        # linked thermostats send to it (knob turned on the thermostat).
+        fake_wt = f"Zw{self.virtual_wall_thermostat_address:06X}\n"
+        _LOGGER.info("CUL TX: %s", fake_wt.strip())
+        await self._send_raw(fake_wt, init=True)
+        await asyncio.sleep(0.1)
+
+    def _check_report_flags(self, flags: int) -> None:
+        """culfw lost the RSSI report flag: it restarted, set everything again."""
+        if flags & CULFW_REPORT_RSSI:
+            return
+        now = self.hass.loop.time()
+        if now - self._report_flags_restored_at < REPORT_FLAGS_RESTORE_INTERVAL:
+            return
+        self._report_flags_restored_at = now
+        _LOGGER.warning(
+            "CUL report flags are %02X instead of 21 (the CUL restarted?): sending its settings again",
+            flags,
+        )
+
+        async def _restore() -> None:
+            try:
+                await self._send_init_commands()
+            except (ConnectionError, OSError) as err:
+                _LOGGER.warning("Sending the CUL settings again failed: %s", err)
+
+        self._background(_restore(), "restore CUL settings")
+
+    def _record_signal(self, device: KnownDevice, rssi: float) -> None:
+        """Smoothed signal strength of a device at the CUL (dBm)."""
+        samples = self._signal_samples.setdefault(device.address, deque(maxlen=SIGNAL_SAMPLES))
+        samples.append(rssi)
+        device.rssi = round(sum(samples) / len(samples), 1)
+        device.rssi_last = rssi
+
     async def async_shutdown(self) -> None:
         """Close the TCP connection cleanly."""
         self._shutting_down = True
@@ -1650,28 +1723,10 @@ class CulMaxCoordinator:
             _LOGGER.error("Cannot connect to CULFW at %s:%d — %s", self.host, self.port, e)
             return False
 
-        # Init sequence mirrors the effective MAX!/Moritz setup used here: Zr
         # Brief delay needed — a-culfw ignores Zr if sent too fast after connect
         try:
             await asyncio.sleep(0.2)
-            _LOGGER.info("CUL TX: %s", CULFW_CMD_MORITZ_RX.strip())
-            await self._send_raw(CULFW_CMD_MORITZ_RX, init=True)
-            await asyncio.sleep(0.1)
-            # Let culfw ACK ShutterContactState / SetTemperature / PushButton
-            # telegrams addressed to us right in firmware (20 ms, no preamble),
-            # like FHEM does. Without it wall thermostats repeat each
-            # SetTemperature to the central three times and contacts never get
-            # their ACK.
-            auto_ack = f"Za{self.own_address:06X}\n"
-            _LOGGER.info("CUL TX: %s", auto_ack.strip())
-            await self._send_raw(auto_ack, init=True)
-            await asyncio.sleep(0.1)
-            # Virtual wall thermostat: culfw ACKs SetTemperature telegrams that
-            # linked thermostats send to it (knob turned on the thermostat).
-            fake_wt = f"Zw{self.virtual_wall_thermostat_address:06X}\n"
-            _LOGGER.info("CUL TX: %s", fake_wt.strip())
-            await self._send_raw(fake_wt, init=True)
-            await asyncio.sleep(0.1)
+            await self._send_init_commands()
         except (ConnectionError, OSError) as e:
             _LOGGER.warning("CULFW init sequence failed at %s:%d: %s", self.host, self.port, e)
             await self._close_connection()
@@ -2058,6 +2113,9 @@ class CulMaxCoordinator:
         credit = parse_credit_report(line)
         if credit is not None:
             _LOGGER.debug("CUL credit_10ms: %d", credit)
+            flags = parse_report_flags(line)
+            if flags is not None:
+                self._check_report_flags(flags)
             self._handle_credit_report(credit)
             return
 
@@ -2073,8 +2131,10 @@ class CulMaxCoordinator:
             _LOGGER.debug("CUL auto-ACK sent to %s (counter=%d)", msg.dst_hex, msg.counter)
             self._consume_cul_credit(self._estimate_cul_credit_cost("Zf" + line[1:].split(" ")[0]))
             return
-        await self._touch_device(msg.src_hex)
         source_device = self.get_device(msg.src_hex)
+        if source_device is not None and msg.rssi is not None:
+            self._record_signal(source_device, msg.rssi)
+        await self._touch_device(msg.src_hex)
         if source_device is not None:
             self._check_foreign_central(msg, source_device)
 
@@ -3655,6 +3715,9 @@ class CulMaxCoordinator:
                 problems.append(t["battery_low"])
             if device.pending_config:
                 problems.append(t["config_pending"])
+            signal = f"{device.rssi:.0f} dBm" if device.rssi is not None and not device.is_virtual else ""
+            if device.rssi is not None and not device.is_virtual and device.rssi < WEAK_SIGNAL_DBM:
+                problems.append(t["weak_signal"].format(rssi=f"{device.rssi:.0f}"))
             nodes.append(
                 TopologyNode(
                     key=device.address,
@@ -3663,7 +3726,7 @@ class CulMaxCoordinator:
                     name=name,
                     status=status,
                     ident=" · ".join(
-                        part for part in (device.address, device.serial_number) if part
+                        part for part in (device.address, device.serial_number, signal) if part
                     ),
                     virtual=device.is_virtual,
                     problems=problems,
@@ -7873,6 +7936,7 @@ class CulMaxCoordinator:
                     for key in d.get("config_known", TEMPERATURE_CONFIG_KEYS)
                     if key in TEMPERATURE_CONFIG_KEYS
                 ],
+                rssi=float(d["rssi"]) if d.get("rssi") is not None else None,
                 last_state=d.get("last_state", {}),
                 last_time_sync_at=d.get("last_time_sync_at", ""),
                 last_reported_time=d.get("last_reported_time", ""),
@@ -8013,6 +8077,7 @@ class CulMaxCoordinator:
                     "window_open_temperature": d.window_open_temperature,
                     "window_open_duration": d.window_open_duration,
                     "config_known": d.config_known,
+                    "rssi": d.rssi,
                     "last_state": d.last_state,
                     "last_time_sync_at": d.last_time_sync_at,
                     "last_reported_time": d.last_reported_time,

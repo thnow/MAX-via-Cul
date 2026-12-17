@@ -5,7 +5,12 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.const import PERCENTAGE, UnitOfTemperature, UnitOfTime
+from homeassistant.const import (
+    PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    UnitOfTemperature,
+    UnitOfTime,
+)
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
@@ -402,6 +407,50 @@ class CulMaxRetryCountSensor(SensorEntity):
         return {"last_command_retries": self._device.last_command_retries}
 
 
+class CulMaxSignalStrengthSensor(SensorEntity):
+    """How well the CUL receives the device: mean RSSI of its last telegrams.
+
+    Only this direction is known: MAX! devices do not report how well they
+    receive the CUL (the retry counter hints at that).
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "signal_strength"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.SIGNAL_STRENGTH
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, coordinator: CulMaxCoordinator, device: KnownDevice) -> None:
+        self._coordinator = coordinator
+        self._device = device
+        self._address = device.address
+        self._attr_unique_id = f"{DOMAIN}_{self._address}_signal_strength"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._address)},
+            via_device_id=coordinator.controller_device_id,
+            name=device.name,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            self._coordinator.add_diagnostic_listener(self._address, self._on_diagnostics_update)
+        )
+
+    @callback
+    def _on_diagnostics_update(self) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def native_value(self) -> float | None:
+        return self._device.rssi
+
+    @property
+    def extra_state_attributes(self) -> dict[str, float | None]:
+        return {"last_telegram": self._device.rssi_last}
+
+
 class CulMaxCommunicationStatusSensor(SensorEntity):
     """Summary diagnostic sensor for communication health and recent failures."""
 
@@ -744,6 +793,8 @@ def _build_diagnostic_entities(
         CulMaxRetryCountSensor(coordinator, device),
         CulMaxCommunicationStatusSensor(coordinator, device),
     ]
+    if not device.is_virtual:
+        entities.append(CulMaxSignalStrengthSensor(coordinator, device))
     if device.device_type in CLIMATE_DEVICE_TYPES:
         # only thermostats receive the time
         entities.append(CulMaxLastTimeSyncSensor(coordinator, device))

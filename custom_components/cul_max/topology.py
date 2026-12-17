@@ -57,6 +57,7 @@ TOPOLOGY_TEXT: dict[str, dict[str, str]] = {
         "no_contact": "keine Meldung seit {days} Tagen",
         "battery_low": "Batterie schwach",
         "config_pending": "Konfiguration ausstehend",
+        "weak_signal": "schwacher Empfang ({rssi} dBm)",
     },
     "en": {
         "title": "MAX! topology · {devices} devices in {rooms} rooms",
@@ -76,6 +77,7 @@ TOPOLOGY_TEXT: dict[str, dict[str, str]] = {
         "no_contact": "no message for {days} days",
         "battery_low": "Battery low",
         "config_pending": "Configuration pending",
+        "weak_signal": "weak signal ({rssi} dBm)",
     },
 }
 
@@ -116,7 +118,7 @@ class TopologyNode:
     kind: str
     name: str
     status: str = ""
-    ident: str = ""  # MAX! address and serial number
+    ident: str = ""  # MAX! address, serial number and signal strength
     virtual: bool = False
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)

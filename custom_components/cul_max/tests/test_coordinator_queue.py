@@ -25,7 +25,7 @@ def set_temperatures(fake_cul: FakeCul, address: str) -> list:
 
 async def test_connect_initialises_culfw(coordinator, fake_cul) -> None:
     """Moritz RX, auto-ACK for the central and the virtual wall thermostat."""
-    assert fake_cul.control[0] == "Zr"
+    assert fake_cul.control[:2] == ["X21", "Zr"]  # report flags (RSSI), then MAX! receive mode
     assert f"Za{OWN:06X}" in fake_cul.control
     assert any(cmd.startswith("Zw") for cmd in fake_cul.control)
     assert coordinator.get_cul_credit_status()["credit_10ms"] == 900

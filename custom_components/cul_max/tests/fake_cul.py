@@ -157,6 +157,7 @@ class FakeCul:
         self.control: list[str] = []
         self.lovf_next = 0  # force LOVF for the next n sends
         self.answer_credit_query = True
+        self.report_flags = 0x00  # culfw after a (re)start; "X21" sets them
         self.connections = 0
         self.refuse_connections = False
         self._reader: asyncio.StreamReader | None = None
@@ -192,8 +193,10 @@ class FakeCul:
     def handle(self, cmd: str) -> None:
         if cmd == "X":
             if self.answer_credit_query:
-                self.send_line(f"21{self.credit:5d}")
+                self.send_line(f"{self.report_flags:02X}{self.credit:5d}")
             return
+        if len(cmd) == 3 and cmd.startswith("X"):
+            self.report_flags = int(cmd[1:], 16)
         if cmd.startswith(("Zs", "Zf")):
             cost = packet_cost(cmd)
             if self.lovf_next > 0 or self.credit < cost:

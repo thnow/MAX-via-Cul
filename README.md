@@ -574,6 +574,16 @@ Repository layout:
 
 ## Changelog
 
+### Unreleased
+
+- Signal strength: every MAX! device has a diagnostic sensor *Signal strength*
+  (dBm, mean of its last 10 telegrams), and the topology picture shows it next
+  to the address – with a warning below -90 dBm. The CUL now appends the
+  signal strength to received telegrams (`X21`, as FHEM and
+  [eq3_max](https://github.com/ma-schmitz/eq3_max) do; thanks for the idea).
+- If the CUL restarts and loses its settings while the connection stays open,
+  the integration notices it and sends them again.
+
 ### 0.6.21
 
 - MAX! via CUL is in the HACS default store now – thank you,

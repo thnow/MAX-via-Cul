@@ -115,6 +115,9 @@ class MaxMessage:
     dst: int       # destination address as integer
     group: int
     payload: bytes
+    # Signal strength of this telegram at the CUL in dBm; None when culfw
+    # does not append it (report flag 0x20 not set).
+    rssi: float | None = None
 
     @property
     def src_hex(self) -> str:
@@ -557,6 +560,11 @@ def encode_max_until_datetime(until: datetime) -> str:
     return f"{value:06X}"
 
 
+def rssi_to_dbm(raw: int) -> float:
+    """culfw RSSI byte (CC1101 two's complement, 0.5 dB steps) to dBm."""
+    return (raw - 256) / 2 - 74 if raw >= 128 else raw / 2 - 74
+
+
 def parse_message(line: str) -> MaxMessage | None:
     """
     Parse a raw CULFW Z-message string into a MaxMessage.
@@ -570,6 +578,11 @@ def parse_message(line: str) -> MaxMessage | None:
         packet_part, _, _suffix = line.partition(" ")
         hex_data = packet_part[1:]  # strip 'Z'
         length  = int(hex_data[0:2],  16)
+        rssi = None
+        if len(hex_data) == 2 * (length + 2):
+            # one byte more than the length says: the RSSI culfw appended
+            rssi = rssi_to_dbm(int(hex_data[-2:], 16))
+            hex_data = hex_data[:-2]
         counter = int(hex_data[2:4],  16)
         flags   = int(hex_data[4:6],  16)
         msg_type = int(hex_data[6:8], 16)
@@ -588,6 +601,7 @@ def parse_message(line: str) -> MaxMessage | None:
             dst=dst,
             group=group,
             payload=payload,
+            rssi=rssi,
         )
     except (ValueError, IndexError) as e:
         _LOGGER.warning("Failed to parse MAX! message '%s': %s", line, e)
@@ -780,6 +794,14 @@ def decode_wall_thermostat_control(msg: MaxMessage) -> ThermostatState | None:
 ACK_STATUS_NACK_BIT = 0x80
 
 _CREDIT_REPORT_RE = re.compile(r"^([0-9A-Fa-f]{2})( *\d{1,5})$")
+
+
+def parse_report_flags(line: str) -> int | None:
+    """Report flags (first two hex digits) of the culfw answer to 'X'."""
+    match = _CREDIT_REPORT_RE.match(line.strip("\r\n"))
+    if match is None or len(match.group(2)) != 5:
+        return None
+    return int(match.group(1), 16)
 
 
 def parse_credit_report(line: str) -> int | None:

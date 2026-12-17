@@ -1416,6 +1416,14 @@
       },
       "measured_temperature": {
         "name": "Isttemperatur"
+      },
+      "signal_strength": {
+        "name": "Empfangsstärke",
+        "state_attributes": {
+          "last_telegram": {
+            "name": "Letztes Telegramm"
+          }
+        }
       }
     },
     "number": {

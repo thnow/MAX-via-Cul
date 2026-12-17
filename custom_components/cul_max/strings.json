@@ -1416,6 +1416,14 @@
       },
       "measured_temperature": {
         "name": "Measured temperature"
+      },
+      "signal_strength": {
+        "name": "Signal strength",
+        "state_attributes": {
+          "last_telegram": {
+            "name": "Last telegram"
+          }
+        }
       }
     },
     "number": {
