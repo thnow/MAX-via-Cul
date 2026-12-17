@@ -1310,6 +1310,12 @@
     },
     "topology_path_not_allowed": {
       "message": "Topologie-Dateien müssen .json-Dateien im Home-Assistant-Konfigurationsordner (oder in einem freigegebenen externen Ordner) sein, nicht {path}."
+    },
+    "eco_temperature_unknown": {
+      "message": "Die Absenktemperatur von {device} ist noch unbekannt (das Thermostat kann sie nicht melden). Setze sie einmal auf der Geräteseite, dann funktioniert das Eco-Preset."
+    },
+    "comfort_temperature_unknown": {
+      "message": "Die Komforttemperatur von {device} ist noch unbekannt (das Thermostat kann sie nicht melden). Setze sie einmal auf der Geräteseite, dann funktioniert das Komfort-Preset."
     }
   },
   "issues": {

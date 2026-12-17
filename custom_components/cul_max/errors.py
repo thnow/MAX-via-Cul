@@ -80,6 +80,8 @@ MESSAGES: dict[str, str] = {
     'command_not_confirmed': '{device}: {command} was not confirmed ({error})',
     'command_no_answer': '{device} did not answer by radio – the change was not applied. If the thermostat shows the change anyway, restart it briefly (take one battery out and put it back in); otherwise check its batteries and radio range.',
     'command_rejected': '{device} rejected the change.',
+    'eco_temperature_unknown': 'The eco temperature of {device} is not known yet (the thermostat cannot report it). Set it once on the device page, then the eco preset works.',
+    'comfort_temperature_unknown': 'The comfort temperature of {device} is not known yet (the thermostat cannot report it). Set it once on the device page, then the comfort preset works.',
     'command_no_credit': 'The CUL has no send time left right now (1 % rule). Please try again in a few minutes.',
     'profile_line_invalid': 'Invalid line "{line}". Expected: day and profile.',
     'day_unknown': 'Unknown day "{day}".',

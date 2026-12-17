@@ -210,9 +210,10 @@ class CulMaxClimate(ClimateEntity):
         if mode == MODE_BOOST:
             return "boost"
         if mode == MODE_MANUAL and target is not None:
-            if target == self._device.eco_temperature:
+            # only values that are known: placeholders say nothing
+            if target == self._config_value("eco_temperature"):
                 return "eco"
-            if target == self._device.comfort_temperature:
+            if target == self._config_value("comfort_temperature"):
                 return "comfort"
         return "none"
 
@@ -421,7 +422,7 @@ class CulMaxClimate(ClimateEntity):
         current = self._attr_native_target_temperature
         if current is not None and current > TEMP_OFF:
             return current
-        return self._device.comfort_temperature or 20.0
+        return self._config_value("comfort_temperature") or 20.0
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode == HVACMode.OFF:
@@ -463,11 +464,14 @@ class CulMaxClimate(ClimateEntity):
             )
             return
         if preset_mode in ("eco", "comfort"):
-            target = (
-                self._device.eco_temperature
-                if preset_mode == "eco"
-                else self._device.comfort_temperature
-            )
+            target = self._config_value(f"{preset_mode}_temperature")
+            if target is None:
+                # The thermostat cannot report it: no guessed temperature.
+                entry = self.device_entry
+                device = (entry.name_by_user or entry.name) if entry is not None else None
+                raise ha_error(
+                    CulMaxError(f"{preset_mode}_temperature_unknown", device=device or self._device.name)
+                )
             label = "Eco" if preset_mode == "eco" else "Komfort"
             await self._async_write_with_feedback(
                 description=f"{label} {target:.1f} °C",

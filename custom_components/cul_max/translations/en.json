@@ -1310,6 +1310,12 @@
     },
     "topology_path_not_allowed": {
       "message": "Topology files must be .json files inside the Home Assistant configuration directory (or in an allowed external directory), not {path}."
+    },
+    "eco_temperature_unknown": {
+      "message": "The eco temperature of {device} is not known yet (the thermostat cannot report it). Set it once on the device page, then the eco preset works."
+    },
+    "comfort_temperature_unknown": {
+      "message": "The comfort temperature of {device} is not known yet (the thermostat cannot report it). Set it once on the device page, then the comfort preset works."
     }
   },
   "issues": {
