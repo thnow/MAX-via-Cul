@@ -574,7 +574,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.22
 
 - Signal strength: every MAX! device has a diagnostic sensor *Signal strength*
   (dBm, mean of its last 10 telegrams), and the topology picture shows it next
@@ -583,7 +583,7 @@ Repository layout:
   [eq3_max](https://github.com/ma-schmitz/eq3_max) do; thanks for the idea).
 - Temperature offset as a device setting next to the other temperatures
   (-3.5 to +3.5 °C; so far only through `cul_max.set_temperature_config`).
-  Suggested in #13 – thanks.
+  Suggested in [#13](https://github.com/thnow/MAX-via-Cul/issues/13) – thanks.
 - If the CUL restarts and loses its settings while the connection stays open,
   the integration notices it and sends them again.
 
