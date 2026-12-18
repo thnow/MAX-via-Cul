@@ -95,6 +95,18 @@ NUMBER_TYPES: tuple[CulMaxNumberDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=NumberDeviceClass.TEMPERATURE,
     ),
+    # A difference, not a temperature: no temperature device class, which
+    # would convert it to Fahrenheit like an absolute value (+1 °C -> 33.8 °F).
+    CulMaxNumberDescription(
+        key="measurement_offset",
+        translation_key="measurement_offset",
+        icon="mdi:thermometer-plus",
+        native_min_value=-3.5,
+        native_max_value=3.5,
+        native_step=0.5,
+        mode=NumberMode.BOX,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+    ),
     CulMaxNumberDescription(
         key="boost_valve_position",
         translation_key="boost_valve_position",

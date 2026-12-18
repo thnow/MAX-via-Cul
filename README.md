@@ -581,6 +581,9 @@ Repository layout:
   to the address – with a warning below -90 dBm. The CUL now appends the
   signal strength to received telegrams (`X21`, as FHEM and
   [eq3_max](https://github.com/ma-schmitz/eq3_max) do; thanks for the idea).
+- Temperature offset as a device setting next to the other temperatures
+  (-3.5 to +3.5 °C; so far only through `cul_max.set_temperature_config`).
+  Suggested in #13 – thanks.
 - If the CUL restarts and loses its settings while the connection stays open,
   the integration notices it and sends them again.
 

@@ -151,3 +151,17 @@ async def test_factory_settings_only_when_the_user_accepts_them(hass, coordinato
     # A second "Fix" (e.g. an old browser tab) has nothing left to do.
     again = await flow.async_step_confirm({})
     assert again["type"] == "abort"
+
+
+async def test_measurement_offset_entity_sends_the_offset(coordinator, fake_cul, monkeypatch) -> None:
+    """The offset setting is staged and sent like the other values."""
+    import custom_components.cul_max.coordinator as coord_mod
+
+    monkeypatch.setattr(coord_mod, "TEMPERATURE_CONFIG_APPLY_DELAY", 0.05)
+    await coordinator._async_send_temperature_config(KIDS, **ALL_TEMPERATURES)
+    await coordinator.async_set_temperature_config_draft(KIDS, "measurement_offset", -1.5)
+    await coordinator._temp_apply_tasks[KIDS]
+    telegrams = config_telegrams(fake_cul)
+    assert len(telegrams) == 2
+    assert telegrams[-1].raw[22 + 8 : 22 + 10] == "04"  # (-1.5 + 3.5) * 2
+    assert coordinator.get_temperature_config_value(KIDS, "measurement_offset") == -1.5

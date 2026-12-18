@@ -1454,6 +1454,9 @@
       "maximum_temperature": {
         "name": "Maximaltemperatur"
       },
+      "measurement_offset": {
+        "name": "Temperatur-Offset"
+      },
       "max_valve_setting": {
         "name": "Maximale Ventilöffnung"
       },
