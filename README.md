@@ -574,7 +574,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.23
 
 - A device that does not answer 3 commands in a row (empty battery, out of
   range) no longer eats the send budget of all others: automatic traffic to it
