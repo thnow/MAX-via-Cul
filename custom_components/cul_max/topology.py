@@ -60,6 +60,7 @@ TOPOLOGY_TEXT: dict[str, dict[str, str]] = {
         "battery_low": "Batterie schwach",
         "config_pending": "Konfiguration ausstehend",
         "weak_signal": "schwacher Empfang ({rssi} dBm)",
+        "unreachable": "antwortet nicht",
     },
     "en": {
         "title": "MAX! topology · {devices} devices in {rooms} rooms",
@@ -80,6 +81,7 @@ TOPOLOGY_TEXT: dict[str, dict[str, str]] = {
         "battery_low": "Battery low",
         "config_pending": "Configuration pending",
         "weak_signal": "weak signal ({rssi} dBm)",
+        "unreachable": "not answering",
     },
 }
 

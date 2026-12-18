@@ -266,3 +266,41 @@ async def test_display_of_a_wall_thermostat(coordinator, fake_cul) -> None:
     with pytest.raises(CulMaxError) as err:
         await coordinator.async_set_display_actual_temperature(BATH, True)
     assert err.value.key == "no_display_setting"
+
+
+async def test_dead_thermostat_does_not_eat_the_budget(hass, coordinator, fake_cul, sensors, targets, caplog) -> None:
+    """Room temperature to a thermostat that does not answer: braked, and quiet."""
+    import logging
+
+    from custom_components.cul_max.coordinator import UNREACHABLE_AFTER_FAILURES
+
+    fake_cul.credit = 99_999  # the budget is not what this test is about
+    await coordinator.async_set_external_temperature_sensor(BATH, "sensor.bad")
+    fake_cul.devices[BATH].silent = True
+
+    async def tick() -> None:
+        coordinator._ext_last[BATH]["at"] -= 3600  # the next send is due
+        await coordinator._external_temperature_tick(BATH, reason="test")
+
+    for _ in range(UNREACHABLE_AFTER_FAILURES):
+        await tick()
+    assert coordinator.is_device_unreachable(BATH)
+    sent = len(wall_thermostat_controls(fake_cul, BATH))
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="custom_components.cul_max.coordinator"):
+        for _ in range(60):  # an hour of one-minute retries
+            await tick()
+    assert len(wall_thermostat_controls(fake_cul, BATH)) == sent
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    coordinator._unreachable[BATH].next_probe_at = 0.0  # probe due
+    await tick()
+    assert len(wall_thermostat_controls(fake_cul, BATH)) == sent + 1
+
+    # back again: the next answer lifts the brake, the value goes out normally
+    fake_cul.devices[BATH].silent = False
+    coordinator._unreachable[BATH].next_probe_at = 0.0
+    await tick()
+    assert not coordinator.is_device_unreachable(BATH)
+    assert coordinator._ext_last[BATH]["confirmed"]

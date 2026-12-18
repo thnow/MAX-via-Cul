@@ -574,6 +574,16 @@ Repository layout:
 
 ## Changelog
 
+### Unreleased
+
+- A device that does not answer 3 commands in a row (empty battery, out of
+  range) no longer eats the send budget of all others: automatic traffic to it
+  (room sensor values, window contacts, week profile retries, time sync) goes
+  out as one packet without repeats, at intervals growing to 30 minutes, until
+  it is heard again. What you do yourself is not braked. The *Communication*
+  sensor shows *Not answering* meanwhile. Pointed out in
+  [#13](https://github.com/thnow/MAX-via-Cul/issues/13) – thanks.
+
 ### 0.6.22
 
 - Signal strength: every MAX! device has a diagnostic sensor *Signal strength*

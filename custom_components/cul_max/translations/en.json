@@ -1389,7 +1389,8 @@
         "name": "Communication",
         "state": {
           "ok": "OK",
-          "error": "Error"
+          "error": "Error",
+          "unreachable": "Not answering"
         }
       },
       "peers": {

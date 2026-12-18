@@ -139,6 +139,14 @@ WEEK_PROFILE_ACK_RETRIES = 5
 WEEK_PROFILE_PART_DELAY = 0.35
 WEEK_PROFILE_DAY_DELAY = 0.75
 RECONNECT_WAIT_TIMEOUT = 12.0
+# Unreachable devices (e.g. empty battery): after this many commands in a row
+# without an answer, background traffic to the device is braked – only one
+# send without repeats, at growing intervals – so that one dead device cannot
+# take the duty-cycle budget of all others. What the user does is not braked.
+# Anything received from the device lifts the brake at once.
+UNREACHABLE_AFTER_FAILURES = 3
+UNREACHABLE_PROBE_DELAY_MIN = 120.0
+UNREACHABLE_PROBE_DELAY_MAX = 1800.0
 # A push button repeats an unacknowledged telegram within ~1-2 s and sends
 # one copy per link partner; copies with the same counter are one press.
 PUSH_BUTTON_REPEAT_WINDOW = 5.0
@@ -177,6 +185,8 @@ STARTUP_TIME_SYNC_DEVICE_DELAY = 1.5
 PENDING_QUEUE_MAINTENANCE_INTERVAL = 60.0
 PENDING_QUEUE_RETRY_BASE_DELAY = 30.0
 PENDING_QUEUE_RETRY_MAX_DELAY = 300.0
+# Pending-queue runs not started by the user or by the device itself.
+PENDING_BACKGROUND_TRIGGERS = ("background_retry", "restore", "restore_recent_activity")
 AUTO_MODE_TIME_SYNC_FOLLOWUP_DELAY = 12.0
 # Skip that follow-up if the clock was set recently and was not off.
 AUTO_MODE_TIME_SYNC_SKIP_IF_SYNCED_WITHIN = timedelta(hours=6)
@@ -470,6 +480,20 @@ class CulCreditError(ConnectionError):
 
 class DeviceNackError(ConnectionError):
     """The device answered with 'invalid command/argument' (NACK)."""
+
+
+class DeviceUnreachableError(ConnectionError):
+    """Background command not sent: the device does not answer (braked)."""
+
+
+@dataclass
+class UnreachableState:
+    """Answer tracking of one device for the background brake."""
+
+    failures: int = 0  # commands in a row without an answer
+    since: str = ""  # ISO time the brake started, "" = not braked
+    probe_delay: float = UNREACHABLE_PROBE_DELAY_MIN
+    next_probe_at: float = 0.0  # loop time
 
 
 @dataclass
@@ -768,6 +792,8 @@ class CulMaxCoordinator:
         # last state each virtual contact's thermostats confirmed (persisted)
         self._virtual_contact_delivered: dict[str, bool] = {}
         self._virtual_contact_failures: dict[str, int] = {}
+        # Background brake for devices that do not answer (in memory only).
+        self._unreachable: dict[str, UnreachableState] = {}
         # Contacts with a background heartbeat/retry on its way.
         self._virtual_contact_inflight: set[str] = set()
         # External temperature: per thermostat last delivery and listeners
@@ -2050,6 +2076,8 @@ class CulMaxCoordinator:
                             ack_at=datetime.now(UTC).isoformat(),
                         )
                     return None
+                if request.expected_src:
+                    self._note_device_answered(request.expected_src)
                 _LOGGER.warning("Device rejected %s: %s", request.description, err)
                 if request.device_address:
                     await self._mark_command_error(
@@ -2079,6 +2107,8 @@ class CulMaxCoordinator:
                     retries=max(0, attempt - 1),
                 )
             raise ConnectionError(error_message) from last_error
+        if unanswered and request.expected_src:
+            self._note_device_unanswered(request.expected_src, request.description)
         if request.device_address:
             await self._mark_command_error(
                 request.device_address,
@@ -2136,6 +2166,7 @@ class CulMaxCoordinator:
             self._record_signal(source_device, msg.rssi)
         await self._touch_device(msg.src_hex)
         if source_device is not None:
+            self._note_device_answered(msg.src_hex)
             self._check_foreign_central(msg, source_device)
 
         decoded: ThermostatState | ShutterContactState | None = None
@@ -2699,7 +2730,11 @@ class CulMaxCoordinator:
                     retries=2,
                     timeout=self._send_profile.set_temperature_timeout,
                     priority=COMMAND_PRIORITY_NORMAL,
+                    background=True,
                 )
+            except DeviceUnreachableError as err:
+                confirmed = False
+                _LOGGER.debug("%s", err)
             except Exception as err:  # noqa: BLE001 - retried later
                 confirmed = False
                 _LOGGER.warning("%s not confirmed (%s, trigger %s)", description, err, reason)
@@ -3715,6 +3750,8 @@ class CulMaxCoordinator:
                 problems.append(t["battery_low"])
             if device.pending_config:
                 problems.append(t["config_pending"])
+            if self.is_device_unreachable(device.address):
+                problems.append(t["unreachable"])
             signal = f"{device.rssi:.0f} dBm" if device.rssi is not None and not device.is_virtual else ""
             if device.rssi is not None and not device.is_virtual and device.rssi < WEAK_SIGNAL_DBM:
                 problems.append(t["weak_signal"].format(rssi=f"{device.rssi:.0f}"))
@@ -4783,7 +4820,7 @@ class CulMaxCoordinator:
                 except Exception as err:  # noqa: BLE001 - kept pending, logged, retried later
                     self._mark_pending_failure(command, err)
                     await self._sync_pending_config_reading(normalized)
-                    _LOGGER.warning(
+                    (_LOGGER.debug if isinstance(err, DeviceUnreachableError) else _LOGGER.warning)(
                         "Pending shutter-contact config for %s not delivered yet (%s): %s: %s",
                         self._format_device_identity(normalized),
                         command.description,
@@ -4961,7 +4998,7 @@ class CulMaxCoordinator:
                 except Exception as err:  # noqa: BLE001 - kept pending, logged, retried later
                     self._mark_pending_failure(command, err)
                     await self._sync_pending_config_reading(normalized)
-                    _LOGGER.warning(
+                    (_LOGGER.debug if isinstance(err, DeviceUnreachableError) else _LOGGER.warning)(
                         "Pending climate config for %s not delivered yet (%s): %s: %s",
                         self._format_device_identity(normalized),
                         command.description,
@@ -5066,6 +5103,7 @@ class CulMaxCoordinator:
             description=f"{command.description} [pending]",
             retries=self._send_profile.week_profile_retries,
             timeout=WEEK_PROFILE_ACK_TIMEOUT,
+            background=trigger in PENDING_BACKGROUND_TRIGGERS,
         )
         device = self.get_device(address)
         if device is not None and command.profile_hex:
@@ -5352,11 +5390,15 @@ class CulMaxCoordinator:
                     timeout=self._send_profile.set_temperature_timeout,
                     priority=priority,
                     supersede_key=f"virtual_contact:{normalized}:{target.address.upper()}",
+                    background=background,
                 )
             except CommandSupersededError:
                 # A newer state for this thermostat took over; it does the
                 # bookkeeping.
                 superseded = True
+            except DeviceUnreachableError as err:
+                confirmed = False
+                _LOGGER.debug("%s", err)
             except Exception as err:  # noqa: BLE001 - retried in background
                 confirmed = False
                 _LOGGER.warning(
@@ -6544,7 +6586,7 @@ class CulMaxCoordinator:
             )
             for address in targets:
                 try:
-                    await self.async_send_time_information(address)
+                    await self.async_send_time_information(address, background=True)
                 except Exception as err:  # noqa: BLE001 - retried by the periodic sync
                     _LOGGER.warning(
                         "Startup time sync to %s failed (%s); retried with the next periodic sync",
@@ -6610,9 +6652,9 @@ class CulMaxCoordinator:
         )
         for address in targets:
             try:
-                await self.async_send_time_information(address)
+                await self.async_send_time_information(address, background=True)
             except Exception as err:  # noqa: BLE001 - retried with the next periodic sync
-                _LOGGER.warning(
+                (_LOGGER.debug if isinstance(err, DeviceUnreachableError) else _LOGGER.warning)(
                     "Periodic time sync to %s failed (%s); retried with the next periodic sync",
                     self._format_device_identity(address),
                     err,
@@ -6644,7 +6686,7 @@ class CulMaxCoordinator:
 
         try:
             await asyncio.sleep(0.5)
-            await self.async_send_time_information(normalized)
+            await self.async_send_time_information(normalized, background=True)
             _LOGGER.info(
                 "Sent follow-up time sync to %s after %s",
                 self._format_device_identity(normalized),
@@ -6663,6 +6705,7 @@ class CulMaxCoordinator:
         address: str,
         *,
         priority: int = COMMAND_PRIORITY_LOW,
+        background: bool = False,
     ) -> None:
         """Send current local time to one thermostat/wall thermostat.
 
@@ -6692,6 +6735,7 @@ class CulMaxCoordinator:
             retries=TIME_INFORMATION_ACK_RETRIES,
             timeout=TIME_INFORMATION_ACK_TIMEOUT,
             priority=priority,
+            background=background,
         )
         await self._mark_time_sync_sent(normalized)
 
@@ -6763,9 +6807,11 @@ class CulMaxCoordinator:
                 or device.pending_config
             ):
                 return
-            await self.async_send_time_information(address)
+            await self.async_send_time_information(address, background=True)
         except asyncio.CancelledError:
             raise
+        except DeviceUnreachableError as err:
+            _LOGGER.debug("%s", err)
         except Exception:
             _LOGGER.exception(
                 "Delayed auto-mode time sync failed for %s",
@@ -6822,6 +6868,81 @@ class CulMaxCoordinator:
         self._counter = (self._counter + 1) % 256
         return self._counter
 
+    # ------------------------------------------------------------------
+    # Background brake for devices that do not answer
+    # ------------------------------------------------------------------
+
+    def is_device_unreachable(self, address: str) -> bool:
+        """True while background traffic to the device is braked."""
+        state = self._unreachable.get(address.upper())
+        return bool(state and state.since)
+
+    def device_unreachable_since(self, address: str) -> str | None:
+        """ISO time the brake for this device started, None if not braked."""
+        state = self._unreachable.get(address.upper())
+        return state.since if state and state.since else None
+
+    def _brake_background(self, address: str, description: str, retries: int) -> int:
+        """Retries for a background command; raise if it must not be sent now."""
+        state = self._unreachable.get(address.upper())
+        if state is None or not state.since:
+            return retries
+        now = self.hass.loop.time()
+        if now < state.next_probe_at:
+            raise DeviceUnreachableError(
+                f"{self._format_device_identity(address)} does not answer; "
+                f"{description} braked until the next probe"
+            )
+        # One probe per interval, without repeats; the next one is booked now
+        # so that parallel background commands do not probe as well.
+        state.next_probe_at = now + state.probe_delay
+        _LOGGER.debug(
+            "Probing unreachable %s with %s",
+            self._format_device_identity(address),
+            description,
+        )
+        return 0
+
+    def _note_device_unanswered(self, address: str, description: str) -> None:
+        """A command went unanswered: count it, brake after several in a row."""
+        normalized = address.upper()
+        if self.get_device(normalized) is None:
+            return
+        state = self._unreachable.setdefault(normalized, UnreachableState())
+        state.failures += 1
+        now = self.hass.loop.time()
+        if state.since:
+            state.probe_delay = min(UNREACHABLE_PROBE_DELAY_MAX, state.probe_delay * 2)
+            state.next_probe_at = now + state.probe_delay
+            return
+        if state.failures < UNREACHABLE_AFTER_FAILURES:
+            return
+        state.since = datetime.now(UTC).isoformat()
+        state.probe_delay = UNREACHABLE_PROBE_DELAY_MIN
+        state.next_probe_at = now + state.probe_delay
+        _LOGGER.warning(
+            "%s did not answer %d commands in a row (last: %s); background traffic "
+            "to it is braked (one try at growing intervals up to %d min) until it "
+            "is heard again. Empty battery or out of range?",
+            self._format_device_identity(normalized),
+            state.failures,
+            description,
+            int(UNREACHABLE_PROBE_DELAY_MAX // 60),
+        )
+        self._notify_diagnostics_updated(normalized)
+
+    def _note_device_answered(self, address: str) -> None:
+        """Something was received from the device: lift the brake."""
+        normalized = address.upper()
+        state = self._unreachable.pop(normalized, None)
+        if state is None or not state.since:
+            return
+        _LOGGER.info(
+            "%s answers again; background traffic to it is no longer braked",
+            self._format_device_identity(normalized),
+        )
+        self._notify_diagnostics_updated(normalized)
+
     async def _send_command(
         self,
         cmd: str,
@@ -6834,8 +6955,16 @@ class CulMaxCoordinator:
         timeout: float = ACK_TIMEOUT,
         priority: int = COMMAND_PRIORITY_NORMAL,
         supersede_key: str | None = None,
+        background: bool = False,
     ) -> MaxMessage | None:
-        """Queue one MAX! command for serialized execution."""
+        """Queue one MAX! command for serialized execution.
+
+        ``background``: automatic traffic (heartbeats, retries, time sync).
+        To a device that does not answer it is braked, see
+        ``_brake_background``; user actions always go out in full.
+        """
+        if background and counter is not None and expected_src:
+            retries = self._brake_background(expected_src, description, retries)
         future: asyncio.Future[MaxMessage | None] = self.hass.loop.create_future()
         self._enqueue_command_request(
             CommandRequest(

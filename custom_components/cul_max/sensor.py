@@ -458,7 +458,7 @@ class CulMaxCommunicationStatusSensor(SensorEntity):
     _attr_translation_key = "communication"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["ok", "error"]
+    _attr_options = ["ok", "error", "unreachable"]
 
     def __init__(self, coordinator: CulMaxCoordinator, device: KnownDevice) -> None:
         self._coordinator = coordinator
@@ -480,7 +480,10 @@ class CulMaxCommunicationStatusSensor(SensorEntity):
     def _sync_from_device(self) -> None:
         success = dt_util.parse_datetime(self._device.last_command_success_at)
         error = dt_util.parse_datetime(self._device.last_send_error_at)
-        if self._device.last_send_error and (not success or (error and error >= success)):
+        if self._coordinator.is_device_unreachable(self._address):
+            # several commands in a row unanswered: background traffic braked
+            self._attr_native_value = "unreachable"
+        elif self._device.last_send_error and (not success or (error and error >= success)):
             self._attr_native_value = "error"
         elif success or self._device.last_seen:
             self._attr_native_value = "ok"
@@ -514,6 +517,7 @@ class CulMaxCommunicationStatusSensor(SensorEntity):
             "peer_labels": self._coordinator.get_peer_labels(self._address),
             "last_time_sync_at": self._device.last_time_sync_at or None,
             "last_reported_time": self._device.last_reported_time or None,
+            "unreachable_since": self._coordinator.device_unreachable_since(self._address),
             **self._coordinator.get_pending_queue_details(self._address),
         }
 
