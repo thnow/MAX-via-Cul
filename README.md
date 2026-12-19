@@ -574,7 +574,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.24
 
 - Fix: with a room sensor, an open window no longer gets ended after a few
   minutes. While a linked window contact is open, the room temperature now
