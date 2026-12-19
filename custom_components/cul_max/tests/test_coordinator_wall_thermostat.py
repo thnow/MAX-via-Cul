@@ -304,3 +304,84 @@ async def test_dead_thermostat_does_not_eat_the_budget(hass, coordinator, fake_c
     await tick()
     assert not coordinator.is_device_unreachable(BATH)
     assert coordinator._ext_last[BATH]["confirmed"]
+
+
+def sent_targets(fake_cul, address: str) -> list[float]:
+    """Targets a thermostat was sent along with the room temperature."""
+    return [(bytes.fromhex(p.raw[22:])[0] & 0x7F) / 2 for p in wall_thermostat_controls(fake_cul, address)]
+
+
+@pytest.fixture
+def window(coordinator, fake_cul):
+    """One window contact linked to two radiators that share a room sensor (#13)."""
+    from custom_components.cul_max.const import DEVICE_SHUTTER_CONTACT
+
+    fake_cul.credit = 99_999  # the budget is not what these tests are about
+
+    contact = "0F0001"
+    coordinator._devices[contact] = KnownDevice(
+        address=contact, device_type=DEVICE_SHUTTER_CONTACT, name="Fenster", paired=True,
+        linked_partners=[KITCHEN, KIDS], last_state={"is_open": False},
+    )
+    for address in (KITCHEN, KIDS):
+        device = coordinator.get_device(address)
+        device.linked_partners = [contact]
+        device.window_open_temperature = 12.0
+        device.config_known = ["window_open_temperature"]
+    return coordinator.get_device(contact)
+
+
+async def test_open_window_is_not_ended_by_the_room_temperature(
+    hass, coordinator, fake_cul, sensors, targets, window
+) -> None:
+    """A real WT sends the window-open temperature while the window is open."""
+    from datetime import UTC, datetime, timedelta
+
+    await coordinator.async_set_external_temperature_sensor(KITCHEN, "sensor.kueche")
+    await coordinator.async_set_external_temperature_sensor(KIDS, "sensor.kueche")
+
+    async def tick(address: str) -> None:
+        coordinator._ext_last[address]["at"] -= 3600
+        await coordinator._external_temperature_tick(address, reason="test")
+
+    assert sent_targets(fake_cul, KITCHEN)[-1] == 19.0
+
+    # window opens; the thermostats lower to their window-open temperature
+    window.last_state = {"is_open": True}
+    for address in (KITCHEN, KIDS):
+        state = coordinator.get_device(address).last_state
+        state["desired_temperature"] = 12.0
+        await tick(address)
+    assert sent_targets(fake_cul, KITCHEN)[-1] == 12.0
+    assert sent_targets(fake_cul, KIDS)[-1] == 12.0
+    await tick(KITCHEN)  # heartbeat while open: still the window-open temperature
+    assert sent_targets(fake_cul, KITCHEN)[-1] == 12.0
+
+    # window closes; the thermostats' last report still says 12
+    window.last_state = {"is_open": False}
+    for address in (KITCHEN, KIDS):
+        coordinator.get_device(address).last_seen = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    await tick(KITCHEN)
+    await tick(KIDS)
+    assert sent_targets(fake_cul, KITCHEN)[-1] == 19.0  # the target from before
+    assert sent_targets(fake_cul, KIDS)[-1] == 20.0
+
+    # after the thermostat reported again its own target counts again
+    kitchen = coordinator.get_device(KITCHEN)
+    kitchen.last_state["desired_temperature"] = 21.0
+    kitchen.last_seen = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+    await tick(KITCHEN)
+    assert sent_targets(fake_cul, KITCHEN)[-1] == 21.0
+    assert KITCHEN not in coordinator._ext_window
+
+
+async def test_unknown_window_temperature_sends_nothing_while_open(
+    hass, coordinator, fake_cul, sensors, targets, window
+) -> None:
+    await coordinator.async_set_external_temperature_sensor(KITCHEN, "sensor.kueche")
+    coordinator.get_device(KITCHEN).config_known = []
+    window.last_state = {"is_open": True}
+    sent = len(wall_thermostat_controls(fake_cul, KITCHEN))
+    coordinator._ext_last[KITCHEN]["at"] -= 3600
+    await coordinator._external_temperature_tick(KITCHEN, reason="test")
+    assert len(wall_thermostat_controls(fake_cul, KITCHEN)) == sent

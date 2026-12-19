@@ -574,6 +574,15 @@ Repository layout:
 
 ## Changelog
 
+### Unreleased
+
+- Fix: with a room sensor, an open window no longer gets ended after a few
+  minutes. While a linked window contact is open, the room temperature now
+  goes out with the window-open temperature as target, as a real wall
+  thermostat does – so far it carried the normal target, and the thermostat
+  took it. After the window closes the previous target is sent again.
+  Reported in [#13](https://github.com/thnow/MAX-via-Cul/issues/13) – thanks.
+
 ### 0.6.23
 
 - A device that does not answer 3 commands in a row (empty battery, out of

@@ -799,6 +799,9 @@ class CulMaxCoordinator:
         # External temperature: per thermostat last delivery and listeners
         self._ext_last: dict[str, dict[str, Any]] = {}
         self._ext_intended: dict[str, float] = {}
+        # Thermostats whose window was open: None while open, then the time it
+        # was seen closed (until the thermostat reports again).
+        self._ext_window: dict[str, datetime | None] = {}
         self._ext_unsubs: dict[str, Callable[[], None]] = {}
         # Virtual contacts following an HA entity: state listener and a lock
         # so "read source, compare, send" runs one at a time per contact.
@@ -2443,8 +2446,14 @@ class CulMaxCoordinator:
 
         The thermostat's week program stays in charge: in auto mode the
         profile value applies unless the target was changed (HA, knob) after
-        the current profile segment began. An open window never becomes the
-        target. In other modes the thermostat's own target is kept.
+        the current profile segment began. In other modes the thermostat's
+        own target is kept.
+
+        While a linked window contact is open, the window-open temperature is
+        sent, as a real wall thermostat does: the thermostat takes the target
+        of a WallThermostatControl, so the normal target would end the
+        window-open lowering (#13). The normal target is kept for after the
+        window closes. Unknown window-open temperature: nothing is sent.
         """
         state = device.last_state or {}
         desired = state.get("desired_temperature")
@@ -2452,14 +2461,32 @@ class CulMaxCoordinator:
         if mode == MODE_VACATION and _vacation_until_passed(state.get("until")):
             mode = MODE_AUTO  # the thermostat has returned to its program by itself
         validation = self.get_week_profile_validation(device.address)
-        window_open = bool(validation.get("window_open_active"))
-        remembered = self._ext_intended.get(device.address)
+        if validation.get("window_open_active"):
+            self._ext_window[device.address] = None  # open; closing time unknown yet
+            if "window_open_temperature" not in device.config_known:
+                return None
+            return float(device.window_open_temperature)
+        if device.address in self._ext_window:
+            # Window closed again: until the thermostat reports after that, its
+            # last reported target is still the window-open one. Send the
+            # target remembered from before the window opened meanwhile.
+            closed_at = self._ext_window[device.address]
+            if closed_at is None:
+                closed_at = self._ext_window[device.address] = datetime.now(UTC)
+            try:
+                seen = datetime.fromisoformat(device.last_seen) if device.last_seen else None
+            except ValueError:
+                seen = None
+            if seen is None or seen <= closed_at:
+                remembered = self._ext_intended.get(device.address)
+                if remembered is not None:
+                    return remembered
+            else:
+                del self._ext_window[device.address]
         if mode == MODE_AUTO:
             now = dt_util.now()
             profile = self.get_effective_week_profile(device.address)
             expected = self.get_expected_week_profile_temperature(device.address)
-            if window_open:
-                return remembered if remembered is not None else expected
             if expected is None:
                 result = desired
             else:
@@ -2475,8 +2502,6 @@ class CulMaxCoordinator:
                 else:
                     result = expected
         else:
-            if window_open:
-                return remembered if remembered is not None else desired
             result = desired
         if result is not None:
             self._ext_intended[device.address] = float(result)
