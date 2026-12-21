@@ -1,2 +1,4 @@
 pytest-homeassistant-custom-component==0.13.375
 serialx==1.15.1
+# habluetooth 10 removed recover_adapter, which the pinned test plugin patches
+habluetooth<10
