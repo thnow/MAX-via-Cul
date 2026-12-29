@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass
 from typing import Any
 
+from . import const
 from .errors import CulMaxError
 from .const import (
     DEFAULT_WEEK_PROFILE,
@@ -563,6 +564,54 @@ def encode_max_until_datetime(until: datetime) -> str:
 def rssi_to_dbm(raw: int) -> float:
     """culfw RSSI byte (CC1101 two's complement, 0.5 dB steps) to dBm."""
     return (raw - 256) / 2 - 74 if raw >= 128 else raw / 2 - 74
+
+
+# culfw reads one telegram into 30 bytes and caps a longer length byte at 29.
+# No MAX! telegram is that long: the "length" was some other byte.
+TELEGRAM_LENGTH_CAPPED = 29
+TELEGRAM_LENGTH_MIN = 10  # counter, flags, type, two addresses, group
+TELEGRAM_TYPES = frozenset(
+    value for name, value in vars(const).items() if name.startswith("MSG_") and isinstance(value, int)
+)
+# These always have the same size.
+TELEGRAM_FIXED_LENGTHS = {MSG_SHUTTER_CONTACT_STATE: 11, MSG_WALL_THERMOSTAT_CONTROL: 12}
+# Start of the usual device telegrams: length, counter, flags, type.
+_TELEGRAM_START = re.compile(
+    rb"[\x0b\x0c\x0e\x0f\x10\x11].(?:\x02\x02|\x04\x42|[\x05\x06]\x30|\x04[\x60\x70])", re.DOTALL
+)
+
+
+def telegram_fault(line: str) -> str | None:
+    """Tell why a received "Z" line cannot be one intact telegram.
+
+    When telegrams overlap, the receive buffer of the CUL can get out of
+    step. culfw then reports pieces of two telegrams as one line, e.g.
+    ``Z0C91044202B6DA06 0EB002020ADD``: a wall thermostat's telegram that
+    continues with the ACK of another device. Source and length look right,
+    but destination, group and values are bytes of the other telegram.
+    Returns None for an intact telegram and for lines that are none (ZERR).
+    """
+    try:
+        data = bytes.fromhex(line.strip()[1:].partition(" ")[0])
+    except ValueError:
+        text = line.strip()[1:].partition(" ")[0]
+        return "odd length" if re.fullmatch(r"[0-9A-Fa-f]+", text) else None
+    if len(data) < 1 + TELEGRAM_LENGTH_MIN:
+        return "too short"
+    length = data[0]
+    if length < TELEGRAM_LENGTH_MIN or length >= TELEGRAM_LENGTH_CAPPED:
+        return "impossible length"
+    if len(data) - 1 - length not in (0, 1):  # 1: the RSSI byte
+        return "length does not match"
+    if data[3] not in TELEGRAM_TYPES:
+        return "unknown type"
+    expected = TELEGRAM_FIXED_LENGTHS.get(data[3])
+    if expected is not None and length != expected:
+        return "wrong length for its type"
+    # behind the source address (bytes 4-6); the start may be cut off by the end
+    if _TELEGRAM_START.search(data, 7):
+        return "contains the start of another telegram"
+    return None
 
 
 def parse_message(line: str) -> MaxMessage | None:

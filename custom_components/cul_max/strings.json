@@ -1316,6 +1316,9 @@
     },
     "comfort_temperature_unknown": {
       "message": "The comfort temperature of {device} is not known yet (the thermostat cannot report it). Set it once on the device page, then the comfort preset works."
+    },
+    "group_move_failed": {
+      "message": "These devices did not take the new group: {devices}. Please try again."
     }
   },
   "issues": {
@@ -1334,6 +1337,34 @@
         },
         "abort": {
           "nothing_pending": "Nothing waits any more: the change was sent or discarded."
+        }
+      }
+    },
+    "group_followers": {
+      "title": "Commands for {source} also change {followers}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Give {source} a new group?",
+            "description": "Right after a command for {source}, {followers} took over the same target temperature, although they are not linked in Home Assistant. They most likely still carry MAX! group {group} from an earlier setup, and every device with that group follows. This also raises the target while a window is open there.\n\nSubmit to give the devices that use group {group} ({members}) a new group. Links and week profiles stay as they are. This takes a few seconds per device; window contacts take over the change when they next report.\n\nAfterwards {followers} go back to what they did before, as soon as no window is open there. If you changed their target yourself in the meantime, it stays.\n\nIf these rooms are meant to follow each other, ignore this notice."
+          }
+        },
+        "abort": {
+          "nothing_pending": "Nothing to do any more: the group is no longer used."
+        }
+      }
+    },
+    "group_lone": {
+      "title": "{name} has a group that no other device uses",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Remove group {group} of {name}?",
+            "description": "Home Assistant has stored MAX! group {group} for {name} ({address}), but no other device uses it. Up to version 0.6.24 a disturbed radio telegram could store a wrong group.\n\nSubmit to remove the group in Home Assistant. Nothing is sent, and the links to other devices stay. If {name} shares a group with other thermostats of its room, set the right one with `cul_max.set_group_id` instead.\n\nIf you gave it this group on purpose, ignore this notice."
+          }
+        },
+        "abort": {
+          "nothing_pending": "Nothing to do any more: the group was changed or is shared now."
         }
       }
     }

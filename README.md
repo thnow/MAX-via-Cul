@@ -488,6 +488,19 @@ shows progress in the climate attribute `command_status`
 show when the budget is exhausted. Make sure no other program (FHEM, ioBroker)
 is sending through the same CUL.
 
+### A command for one room also changes another room
+
+Home Assistant usually notices this itself: look under *Settings > System >
+Repairs* and use **Fix** there. Background:
+[wiki](https://github.com/thnow/MAX-via-Cul/wiki/Radio-Budget-and-Reliability#one-room-follows-another).
+
+Devices that share a MAX! group ID follow each other. Compare the attribute
+`group_id` of the climate entities: each room needs its own. A device can also
+carry a group from an earlier setup that Home Assistant does not know (it
+shows 0). `cul_max.remove_group_id` does not reliably clear it: thermostats may
+refuse the command. Give the room that sends the commands another group with
+`cul_max.set_group_id` instead (all thermostats of that room the same one).
+
 ### Week profile seems shifted
 
 Use `cul_max.sync_time` for thermostats and wall thermostats. Then verify the
@@ -573,6 +586,30 @@ Repository layout:
 - no generated Python caches committed
 
 ## Changelog
+
+### Unreleased
+
+- Fix: a command for one room could also change another room, even while a
+  window was open there. When telegrams overlap, the receive buffer of the CUL
+  can get out of step, and it then reports pieces of two telegrams as one. The
+  integration took a wrong group ID from such a line and sent it with later
+  commands, so devices of another room with that group followed.
+  - Broken telegrams are recognised and ignored.
+  - When they pile up, the integration resets the receiver of the CUL. This
+    costs no send budget. Until now such a disturbance could last for minutes.
+  - Group IDs are only changed by you, never by received telegrams.
+  - A group ID that no other known thermostat shares is no longer sent.
+  - The send budget sensor counts `broken_telegrams` and `receiver_resets`.
+
+- New: notices under *Settings > System > Repairs* for groups that went wrong,
+  with a **Fix** button.
+  - *Commands for A also change B*: B still carries a group from an earlier
+    setup. **Fix** gives room A a new group and brings B back once its windows
+    are closed.
+  - *A has a group that no other device uses*: a leftover of the bug above.
+    **Fix** removes it in Home Assistant.
+- New rooms get group IDs from 20 on, because devices that once belonged to a
+  Cube may still carry a low number.
 
 ### 0.6.24
 

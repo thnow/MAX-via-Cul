@@ -1316,6 +1316,9 @@
     },
     "comfort_temperature_unknown": {
       "message": "Die Komforttemperatur von {device} ist noch unbekannt (das Thermostat kann sie nicht melden). Setze sie einmal auf der Geräteseite, dann funktioniert das Komfort-Preset."
+    },
+    "group_move_failed": {
+      "message": "Diese Geräte haben die neue Gruppe nicht übernommen: {devices}. Bitte versuche es noch einmal."
     }
   },
   "issues": {
@@ -1334,6 +1337,34 @@
         },
         "abort": {
           "nothing_pending": "Es wartet nichts mehr: Die Änderung wurde gesendet oder verworfen."
+        }
+      }
+    },
+    "group_followers": {
+      "title": "Befehle für {source} ändern auch {followers}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Neue Gruppe für {source} vergeben?",
+            "description": "Direkt nach einem Befehl für {source} haben diese Geräte dieselbe Solltemperatur übernommen, obwohl sie in Home Assistant nicht damit verknüpft sind: {followers}. Sehr wahrscheinlich tragen sie noch die MAX!-Gruppe {group} aus einer früheren Einrichtung, und jedes Gerät mit dieser Gruppe folgt. Das erhöht die Solltemperatur auch bei offenem Fenster.\n\nMit Absenden bekommen die Geräte, die Gruppe {group} benutzen ({members}), eine neue Gruppe. Verknüpfungen und Wochenprofile bleiben unverändert. Das dauert ein paar Sekunden pro Gerät; Fensterkontakte übernehmen die Änderung bei ihrer nächsten Meldung.\n\nDanach kehren die mitgelaufenen Geräte zu ihrem vorherigen Zustand zurück, sobald dort kein Fenster offen ist. Hast du ihre Solltemperatur inzwischen selbst geändert, bleibt sie so.\n\nSollen diese Räume einander folgen, ignoriere den Hinweis."
+          }
+        },
+        "abort": {
+          "nothing_pending": "Es ist nichts mehr zu tun: Die Gruppe wird nicht mehr benutzt."
+        }
+      }
+    },
+    "group_lone": {
+      "title": "{name} hat eine Gruppe, die kein anderes Gerät benutzt",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Gruppe {group} von {name} entfernen?",
+            "description": "Home Assistant hat für {name} ({address}) die MAX!-Gruppe {group} gespeichert, aber kein anderes Gerät benutzt sie. Bis Version 0.6.24 konnte ein gestörtes Funktelegramm eine falsche Gruppe eintragen.\n\nMit Absenden wird die Gruppe in Home Assistant entfernt. Es wird nichts gesendet, und die Verknüpfungen zu anderen Geräten bleiben. Teilt sich {name} eine Gruppe mit anderen Thermostaten im Raum, setze stattdessen mit `cul_max.set_group_id` die richtige.\n\nHast du die Gruppe absichtlich vergeben, ignoriere den Hinweis."
+          }
+        },
+        "abort": {
+          "nothing_pending": "Es ist nichts mehr zu tun: Die Gruppe wurde geändert oder wird jetzt geteilt."
         }
       }
     }

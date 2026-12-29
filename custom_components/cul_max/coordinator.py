@@ -31,6 +31,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from .errors import CulMaxError
+from .group_watch import GroupWatch
 from .const import (
     EVENT_PUSH_BUTTON,
     CULFW_CMD_MORITZ_RX,
@@ -102,6 +103,7 @@ from .protocol import (
     is_ack_nack,
     parse_credit_report,
     parse_report_flags,
+    telegram_fault,
     thermostat_state_from_dict,
     WALL_CONTROL_STATE_FIELDS,
     decode_push_button_state,
@@ -183,6 +185,10 @@ PERIODIC_TIME_SYNC_MIN_AGE = timedelta(minutes=55)
 STARTUP_TIME_SYNC_INITIAL_DELAY = 90.0
 STARTUP_TIME_SYNC_DEVICE_DELAY = 1.5
 PENDING_QUEUE_MAINTENANCE_INTERVAL = 60.0
+# Automatic group IDs start here (see get_next_free_group_id).
+FIRST_AUTOMATIC_GROUP_ID = 20
+# Tries to bring a device back that had followed the group of another room.
+GROUP_FOLLOWER_RESTORE_TRIES = 3
 PENDING_QUEUE_RETRY_BASE_DELAY = 30.0
 PENDING_QUEUE_RETRY_MAX_DELAY = 300.0
 # Pending-queue runs not started by the user or by the device itself.
@@ -271,6 +277,12 @@ SIGNAL_SAMPLES = 10
 WEAK_SIGNAL_DBM = -90.0
 # At most this often: setting the culfw report flags again after a restart.
 REPORT_FLAGS_RESTORE_INTERVAL = 60.0
+# Broken telegrams (see protocol.telegram_fault) come in bursts of minutes: the
+# receive buffer of the CUL is out of step. "Zr" resets the radio chip and
+# empties the buffer. One broken telegram alone can be plain interference.
+RECEIVER_RESET_AFTER_FAULTS = 2
+RECEIVER_FAULT_WINDOW = 60.0
+RECEIVER_RESET_INTERVAL = 60.0
 VALVE_CONFIG_KEYS = (
     "boost_duration",
     "boost_valve_position",
@@ -768,6 +780,12 @@ class CulMaxCoordinator:
         self._config_drafts: dict[str, dict[str, Any]] = {}
         self._signal_samples: dict[str, deque[float]] = {}
         self._report_flags_restored_at = -REPORT_FLAGS_RESTORE_INTERVAL
+        self._telegram_fault_times: deque[float] = deque(maxlen=RECEIVER_RESET_AFTER_FAULTS)
+        self._broken_telegrams = 0
+        self._group_watch = GroupWatch()
+        self._last_broken_telegram_at: str | None = None
+        self._receiver_resets = 0
+        self._receiver_reset_at = -RECEIVER_RESET_INTERVAL
         self._cul_credit_estimate: float = CUL_CREDIT_DEFAULT_MAX / 2
         self._cul_credit_updated_at: float = 0.0
         self._cul_credit_max: float = CUL_CREDIT_DEFAULT_MAX
@@ -1565,6 +1583,7 @@ class CulMaxCoordinator:
                 self._subscribe_external_sensor(device.address)
             if device.source_entity:
                 self._subscribe_contact_source(device.address)
+        self._sync_group_issues(report_lone=True)
         await self._ensure_time_slots_assigned()
         connected = await self._connect()
         self._resume_vacation()
@@ -1628,6 +1647,34 @@ class CulMaxCoordinator:
                 _LOGGER.warning("Sending the CUL settings again failed: %s", err)
 
         self._background(_restore(), "restore CUL settings")
+
+    def _note_broken_telegram(self, line: str, fault: str) -> None:
+        """Count a broken telegram; reset the receiver when they pile up."""
+        now = self.hass.loop.time()
+        self._broken_telegrams += 1
+        self._last_broken_telegram_at = datetime.now(UTC).isoformat()
+        _LOGGER.debug("Broken telegram ignored (%s): %s", fault, line)
+        self._telegram_fault_times.append(now)
+        if (
+            len(self._telegram_fault_times) < RECEIVER_RESET_AFTER_FAULTS
+            or now - self._telegram_fault_times[0] > RECEIVER_FAULT_WINDOW
+            or now - self._receiver_reset_at < RECEIVER_RESET_INTERVAL
+        ):
+            return
+        self._receiver_reset_at = now
+        self._receiver_resets += 1
+        self._telegram_fault_times.clear()
+        _LOGGER.warning(
+            "The CUL delivers broken telegrams (last: %s, %s): resetting its receiver", line, fault
+        )
+
+        async def _reset() -> None:
+            try:
+                await self._send_raw(CULFW_CMD_MORITZ_RX, init=True)
+            except (ConnectionError, OSError) as err:
+                _LOGGER.warning("Resetting the CUL receiver failed: %s", err)
+
+        self._background(_reset(), "reset CUL receiver")
 
     def _record_signal(self, device: KnownDevice, rssi: float) -> None:
         """Smoothed signal strength of a device at the CUL (dBm)."""
@@ -2156,6 +2203,10 @@ class CulMaxCoordinator:
             _LOGGER.debug("Non-MAX line ignored: %s", line)
             return
 
+        fault = telegram_fault(line)
+        if fault is not None:
+            self._note_broken_telegram(line, fault)
+            return
         msg = parse_message(line)
         if msg is None:
             return
@@ -2211,7 +2262,6 @@ class CulMaxCoordinator:
         if msg.msg_type in (0x60, 0x70):  # ThermostatState / WallThermostatState
             decoded = decode_thermostat_state(msg)
             if decoded:
-                await self._update_device_group(msg.src_hex, msg.group)
                 decoded = await self._merge_thermostat_state(
                     msg.src_hex, decoded.__dict__, keep_missing_measurement=True
                 )
@@ -2221,7 +2271,6 @@ class CulMaxCoordinator:
         elif msg.msg_type == 0x42:  # WallThermostatControl
             control = decode_wall_thermostat_control(msg)
             if control:
-                await self._update_device_group(msg.src_hex, msg.group)
                 # 0x42 only carries desired + measured temperature. Do not
                 # let it overwrite mode/flags of the wall thermostat.
                 decoded = await self._merge_thermostat_state(
@@ -2244,7 +2293,6 @@ class CulMaxCoordinator:
         elif msg.msg_type == 0x30:  # ShutterContactState
             decoded = decode_shutter_contact_state(msg)
             if decoded:
-                await self._update_device_group(msg.src_hex, msg.group)
                 await self._update_device_state(msg.src_hex, decoded.__dict__)
 
         elif msg.msg_type == MSG_PUSH_BUTTON_STATE:  # Eco Taster pressed
@@ -4159,7 +4207,7 @@ class CulMaxCoordinator:
         effective_mode = MODE_VACATION if until is not None else mode
         until_hex = encode_max_until_datetime(until) if until is not None else ""
         device = self.get_device(normalized)
-        payload_group_id = device.group_id if device is not None else 0
+        payload_group_id = self._command_group_id(device)
         cmd = build_set_temperature(
             counter,
             self.own_address,
@@ -4180,6 +4228,7 @@ class CulMaxCoordinator:
         if until is not None:
             command_label += f" until={until.strftime('%Y-%m-%d %H:%M')}"
         await self._set_last_command(address, command_label)
+        self._group_watch.note_target_command(normalized, self.hass.loop.time())
         await self._send_command(
             cmd,
             expected_src=address,
@@ -4191,6 +4240,13 @@ class CulMaxCoordinator:
             priority=COMMAND_PRIORITY_HIGH,
             supersede_key=f"set_temperature:{normalized}",
         )
+        # Again: the command may have waited for send credit.
+        sent_at = self.hass.loop.time()
+        self._group_watch.note_target_command(normalized, sent_at)
+        if payload_group_id and temperature > 0:
+            self._group_watch.note_group_command(
+                normalized, payload_group_id, round(temperature * 2) / 2, sent_at
+            )
         if effective_mode == MODE_AUTO and temperature <= 0 and until is None:
             self._schedule_auto_mode_time_sync_followup(normalized)
 
@@ -4268,7 +4324,7 @@ class CulMaxCoordinator:
             if measurement_offset is not None
             else device.measurement_offset
         )
-        payload_group_id = device.group_id
+        payload_group_id = self._command_group_id(device)
         if measurement_offset is not None and all(
             value is None for key, value in given.items() if key != "measurement_offset"
         ):
@@ -4949,6 +5005,8 @@ class CulMaxCoordinator:
         elif command.op == "remove_link_partner" and command.partner_address:
             if command.partner_address in device.linked_partners:
                 device.linked_partners.remove(command.partner_address)
+        if command.op in ("set_group_id", "remove_group_id"):
+            self._sync_group_issues()
         await self._save_devices()
         _LOGGER.info(
             "Pending config applied to %s: %s",
@@ -5070,6 +5128,7 @@ class CulMaxCoordinator:
         if self._writer is None:
             return
         await self._refresh_virtual_contacts()
+        await self._restore_group_followers()
         for device in list(self._devices.values()):
             if device.external_sensor:
                 await self._external_temperature_tick(device.address, reason="periodic")
@@ -5397,7 +5456,7 @@ class CulMaxCoordinator:
                 int(normalized, 16),
                 int(target.address, 16),
                 is_open,
-                target.group_id,
+                self._command_group_id(target),
             )
             description = (
                 f"VirtualShutterContactState {state_text} "
@@ -5600,7 +5659,9 @@ class CulMaxCoordinator:
                 timeout=CONFIG_ACK_TIMEOUT,
             )
         device.group_id = group_id
+        self._note_group_written(address)
         await self._save_devices()
+        self._notify_diagnostics_updated(address)
 
     async def async_remove_group_id(self, address: str) -> None:
         """Remove a MAX! group ID from one device."""
@@ -5644,7 +5705,9 @@ class CulMaxCoordinator:
                 timeout=CONFIG_ACK_TIMEOUT,
             )
         device.group_id = 0
+        self._note_group_written(address)
         await self._save_devices()
+        self._notify_diagnostics_updated(address)
 
     async def async_add_link_partner(self, address: str, partner_address: str) -> None:
         """Link one MAX! device to another device on-device."""
@@ -7251,6 +7314,9 @@ class CulMaxCoordinator:
             "recovery_measured": self._cul_credit_rate_samples > 0,
             "send_profile": self._send_profile.name,
             "queued_commands": self._command_queue.qsize(),
+            "broken_telegrams": self._broken_telegrams,
+            "last_broken_telegram_at": self._last_broken_telegram_at,
+            "receiver_resets": self._receiver_resets,
         }
 
     async def _query_cul_credit(self, *, force: bool = False) -> float | None:
@@ -7414,12 +7480,14 @@ class CulMaxCoordinator:
                 del self._devices[address]
                 self._pending_climate_config.pop(address, None)
                 self._pending_shutter_config.pop(address, None)
+                self._group_watch.forget(address)
                 for unsubs in (self._ext_unsubs, self._source_unsubs):
                     unsub = unsubs.pop(address, None)
                     if unsub is not None:
                         unsub()
                 removed.append(address)
         if removed:
+            self._sync_group_issues()
             await self._save_devices()
             _LOGGER.info(
                 "Removed known MAX! devices from storage: %s",
@@ -7427,14 +7495,329 @@ class CulMaxCoordinator:
             )
         return removed
 
+    # ------------------------------------------------------------------
+    # Devices that follow the group of another room
+    # ------------------------------------------------------------------
+
+    def _related_addresses(self, device: KnownDevice) -> set[str]:
+        """Return the device and everything linked or grouped with it."""
+        related = {device.address, *device.linked_partners}
+        for other in self._devices.values():
+            if device.address in other.linked_partners or (
+                device.group_id > 0 and other.group_id == device.group_id
+            ):
+                related.add(other.address)
+        return related
+
+    def _has_open_window(self, device: KnownDevice) -> bool:
+        """Return whether a window contact linked in either direction is open."""
+        return any(
+            other.device_type == DEVICE_SHUTTER_CONTACT
+            and bool((other.last_state or {}).get("is_open"))
+            and (other.address in device.linked_partners or device.address in other.linked_partners)
+            for other in self._devices.values()
+        )
+
+    def _group_climates(self, group_id: int) -> list[KnownDevice]:
+        """Return the real climate devices that have this group in HA."""
+        return [
+            device
+            for device in self._devices.values()
+            if device.group_id == group_id
+            and device.device_type in CLIMATE_DEVICE_TYPES
+            and not device.is_virtual
+            and not device.superseded_by
+        ]
+
+    def _check_group_follower(self, device: KnownDevice, new_target: float) -> None:
+        """Notice a device that took over a target meant for another room.
+
+        Called with a changed target, before it is stored.
+        """
+        if device.device_type not in CLIMATE_DEVICE_TYPES or device.is_virtual:
+            return
+        now = self.hass.loop.time()
+        command = self._group_watch.matching_command(new_target, now)
+        old_target = device.last_state.get("desired_temperature")
+        if command is None or old_target is None or device.group_id == command.group_id:
+            return
+        related = self._related_addresses(device)
+        if (
+            command.source in related
+            or any(other.address in related for other in self._group_climates(command.group_id))
+            # it, or a device it follows on purpose, got this target itself
+            or self._group_watch.recently_commanded(related, now)
+            # its own program
+            or self.get_expected_week_profile_temperature(device.address) == new_target
+        ):
+            return
+        window_open = self._has_open_window(device)
+        newly = self._group_watch.note_follower(
+            device.address,
+            command,
+            # Nothing else raises the target while the window is open.
+            certain=window_open and new_target > float(old_target),
+            timestamp=time.time(),
+            before={
+                "target": float(old_target),
+                "mode": device.last_state.get("mode"),
+                "window_open": window_open,
+            },
+        )
+        _LOGGER.info(
+            "%s took over %.1f °C right after a command for %s with group %d, but does not belong to that group",
+            self._format_device_identity(device.address),
+            new_target,
+            self._format_device_identity(command.source),
+            command.group_id,
+        )
+        if newly:
+            _LOGGER.warning(
+                "%s follows commands for %s: it still carries group %d. See Settings > Repairs",
+                self._format_device_identity(device.address),
+                self._format_device_identity(command.source),
+                command.group_id,
+            )
+            self._sync_group_issues()
+
+    def _note_group_written(self, address: str) -> None:
+        """A device confirmed a new group: what it carried before is gone."""
+        self._group_watch.forget(address.upper())
+        self._sync_group_issues()
+
+    def _group_issue_id(self, kind: str, key: int | str) -> str:
+        """Return an issue id that is unique across several CULs."""
+        return f"{kind}_{self.host}_{self.port}_{key}"
+
+    def _is_lone_group(self, device: KnownDevice) -> bool:
+        """Return whether no other device shares the group of this thermostat."""
+        if (
+            device.group_id <= 0
+            or device.device_type not in CLIMATE_DEVICE_TYPES
+            or device.is_virtual
+            or device.superseded_by
+        ):
+            return False
+        if any(
+            other.group_id == device.group_id and other.address != device.address
+            for other in self._devices.values()
+        ):
+            return False
+        # A window contact takes its group only when it wakes up.
+        return not any(
+            command.op == "set_group_id" and command.group_id == device.group_id
+            for queue in self._pending_shutter_config.values()
+            for command in queue
+        )
+
+    def _sync_group_issues(self, *, report_lone: bool = False) -> None:
+        """Create or remove the repair issues about groups.
+
+        Lone groups are only reported at startup: while a room is being set
+        up, its first device is alone for a moment.
+        """
+        registry = ir.async_get(self.hass)
+        wanted: set[str] = set()
+        for group_id in self._group_watch.confirmed_groups():
+            followers = [
+                device
+                for address in self._group_watch.confirmed_followers(group_id)
+                if (device := self.get_device(address)) is not None and device.group_id != group_id
+            ]
+            members = self._group_climates(group_id)
+            if not followers or not members:
+                continue
+            source = self.get_device(self._group_watch.followers[followers[0].address]["source"])
+            issue_id = self._group_issue_id("group_followers", group_id)
+            wanted.add(issue_id)
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=True,
+                is_persistent=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="group_followers",
+                translation_placeholders={
+                    "followers": ", ".join(device.name for device in followers),
+                    "source": (source or members[0]).name,
+                    "members": ", ".join(device.name for device in members),
+                    "group": str(group_id),
+                },
+                data={"address": members[0].address, "group_id": group_id},
+            )
+        for device in self._devices.values():
+            if not self._is_lone_group(device):
+                continue
+            issue_id = self._group_issue_id("group_lone", device.address)
+            wanted.add(issue_id)
+            if not report_lone:
+                continue
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=True,
+                is_persistent=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="group_lone",
+                translation_placeholders={
+                    "name": device.name,
+                    "address": device.address,
+                    "group": str(device.group_id),
+                },
+                data={"address": device.address},
+            )
+        prefixes = (self._group_issue_id("group_followers", ""), self._group_issue_id("group_lone", ""))
+        for domain, issue_id in list(registry.issues):
+            if domain == DOMAIN and issue_id.startswith(prefixes) and issue_id not in wanted:
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+
+    def has_group_followers(self, group_id: int) -> bool:
+        """Return whether the group is in use and devices of another room follow it."""
+        return bool(self._group_climates(group_id)) and any(
+            address in self._devices for address in self._group_watch.confirmed_followers(group_id)
+        )
+
+    async def async_move_group(self, group_id: int) -> int:
+        """Give the devices of a group a new one that nobody else follows.
+
+        A leftover group cannot be read and is not reliably removed from the
+        device that carries it, so the room that uses the group moves instead.
+        """
+        watch = self._group_watch
+        # A second try goes on with the same group, or the room would split.
+        new_group = watch.moves.get(group_id)
+        if new_group is None or new_group in watch.blocked:
+            new_group = self.get_next_free_group_id()
+            watch.moves[group_id] = new_group
+            await self._save_devices()
+        failed: list[str] = []
+        members = [device for device in self._devices.values() if device.group_id == group_id]
+        # Thermostats first: contacts only queue the change until they wake up.
+        members.sort(key=lambda device: device.device_type == DEVICE_SHUTTER_CONTACT)
+        for device in members:
+            try:
+                await self.async_set_group_id(device.address, new_group)
+            except (CulMaxError, ConnectionError, OSError, TimeoutError) as err:
+                _LOGGER.warning(
+                    "Moving %s to group %d failed: %s",
+                    self._format_device_identity(device.address),
+                    new_group,
+                    err,
+                )
+                failed.append(device.name)
+        if failed:
+            raise CulMaxError("group_move_failed", devices=", ".join(failed))
+        watch.moves.pop(group_id, None)
+        for address in watch.confirmed_followers(group_id):
+            watch.followers[address]["restore_tries"] = GROUP_FOLLOWER_RESTORE_TRIES
+        self._sync_group_issues()
+        await self._save_devices()
+        self._background(self._restore_group_followers(), "restore devices that followed another room")
+        return new_group
+
+    async def _restore_group_followers(self) -> None:
+        """Bring devices back that had followed another room.
+
+        Waits while a window is open: a new target would end the lowering.
+        """
+        for address, record in list(self._group_watch.followers.items()):
+            tries = int(record.get("restore_tries") or 0)
+            device = self.get_device(address)
+            if tries <= 0 or device is None:
+                continue
+            before = record.get("before") or {}
+            mode = device.last_state.get("mode")
+            taken_over = device.last_state.get("desired_temperature") == record["target"]
+            if (
+                not taken_over  # somebody or the program changed it since
+                or mode not in (MODE_AUTO, MODE_MANUAL)
+                or self._summer.get("active")
+                or self._vacation.get("active")
+                or address in self._room_vacations
+            ):
+                record["restore_tries"] = 0
+                continue
+            if self._has_open_window(device):
+                continue
+            record["restore_tries"] = tries - 1
+            try:
+                if before.get("mode") == MODE_AUTO:
+                    await self.async_set_temperature(address, 0.0, mode=MODE_AUTO)
+                elif before.get("mode") == MODE_MANUAL and not before.get("window_open"):
+                    await self.async_set_temperature(address, float(before["target"]), mode=MODE_MANUAL)
+                else:
+                    _LOGGER.warning(
+                        "%s followed another room and its earlier target is unknown; please set it yourself",
+                        self._format_device_identity(address),
+                    )
+            except (CulMaxError, ConnectionError, OSError, TimeoutError) as err:
+                _LOGGER.warning(
+                    "Restoring %s failed (%d tries left): %s",
+                    self._format_device_identity(address),
+                    tries - 1,
+                    err,
+                )
+                continue
+            record["restore_tries"] = 0
+        await self._save_devices()
+
+    def lone_group_device(self, address: str) -> KnownDevice | None:
+        """Return the device if it has a group that nobody shares."""
+        device = self.get_device(address)
+        return device if device is not None and self._is_lone_group(device) else None
+
+    async def async_forget_lone_group(self, address: str) -> None:
+        """Drop a group nobody shares from HA; the device itself is not asked."""
+        device = self.lone_group_device(address)
+        if device is None:
+            return
+        # The device may really carry it: do not give it to another room.
+        self._group_watch.blocked.add(device.group_id)
+        device.group_id = 0
+        self._sync_group_issues()
+        await self._save_devices()
+        self._notify_diagnostics_updated(device.address)
+
+    def _command_group_id(self, device: KnownDevice | None) -> int:
+        """Group to put into a command for one device.
+
+        Every device in range that has this group follows such a command. So
+        use the group only when another known thermostat shares it. A group
+        that nobody shares is of no use, and it may be wrong: up to 0.6.24 it
+        could come from a broken telegram and hit devices of another room.
+        """
+        if device is None or device.group_id <= 0:
+            return 0
+        shared = any(
+            other.group_id == device.group_id
+            and other.address != device.address
+            and other.device_type in CLIMATE_DEVICE_TYPES
+            and not other.is_virtual
+            for other in self._devices.values()
+        )
+        return device.group_id if shared else 0
+
     def get_used_group_ids(self) -> set[int]:
         """Return all currently used non-zero group IDs."""
         return {device.group_id for device in self._devices.values() if device.group_id > 0}
 
     def get_next_free_group_id(self) -> int:
-        """Return the next free MAX! group ID."""
-        used = self.get_used_group_ids()
-        for group_id in range(1, 256):
+        """Return the next free MAX! group ID.
+
+        A device may still carry a group from an earlier setup without anybody
+        knowing. MAX! Cubes number their rooms from 1, so take the low numbers
+        last, and never one that a device was seen to follow.
+        """
+        used = self.get_used_group_ids() | self._group_watch.blocked
+        used.update(
+            command.group_id
+            for queue in self._pending_shutter_config.values()
+            for command in queue
+            if command.op == "set_group_id" and command.group_id
+        )
+        for group_id in (*range(FIRST_AUTOMATIC_GROUP_ID, 256), *range(1, FIRST_AUTOMATIC_GROUP_ID)):
             if group_id not in used:
                 return group_id
         raise CulMaxError("no_free_group")
@@ -7814,6 +8197,7 @@ class CulMaxCoordinator:
         new_target = update.get("desired_temperature")
         if new_target is not None and new_target != device.last_state.get("desired_temperature"):
             device.last_target_change_at = datetime.now(UTC).isoformat()
+            self._check_group_follower(device, float(new_target))
         await self._update_device_state(address, update)
         return thermostat_state_from_dict(address, device.last_state)
 
@@ -7886,22 +8270,6 @@ class CulMaxCoordinator:
         device.last_send_error_at = datetime.now(UTC).isoformat()
         device.last_command_retries = retries
         device.total_retry_count += retries
-        await self._save_devices()
-        self._notify_diagnostics_updated(address)
-
-    async def _update_device_group(self, address: str, group_id: int) -> None:
-        """Persist the last group ID seen from the device header."""
-        if address not in self._devices:
-            return
-        # Many regular status telegrams still arrive with group header 0 even
-        # after a room/group assignment was configured successfully. Do not
-        # clobber an already known non-zero group with such telemetry. Real
-        # group removals are handled explicitly via the write path.
-        if group_id == 0 and self._devices[address].group_id > 0:
-            return
-        if self._devices[address].group_id == group_id:
-            return
-        self._devices[address].group_id = group_id
         await self._save_devices()
         self._notify_diagnostics_updated(address)
 
@@ -8145,6 +8513,7 @@ class CulMaxCoordinator:
                 and device.last_ack_at
                 and device.last_state.get("is_open") is not None
             }
+        self._group_watch.load(data.get("group_watch"))
         stored_budget = data.get("cul_budget")
         if isinstance(stored_budget, dict):
             self._cul_budget_memory = dict(stored_budget)
@@ -8270,5 +8639,6 @@ class CulMaxCoordinator:
             "summer": self._summer,
             "cul_budget": self._cul_budget_memory,
             "virtual_contact_delivered": self._virtual_contact_delivered,
+            "group_watch": self._group_watch.as_dict(),
         }
         return data

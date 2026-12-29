@@ -119,6 +119,9 @@ class CulMaxSendBudgetSensor(SensorEntity):
             "set_temperature_ack_timeout": profile.set_temperature_timeout,
             "set_temperature_retries": profile.set_temperature_retries,
             "queued_commands": status["queued_commands"],
+            "broken_telegrams": status["broken_telegrams"],
+            "last_broken_telegram_at": status["last_broken_telegram_at"],
+            "receiver_resets": status["receiver_resets"],
         }
 
 

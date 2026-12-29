@@ -57,6 +57,7 @@ MESSAGES: dict[str, str] = {
     'room_two_devices': 'A room needs at least two devices.',
     'room_teardown_two_devices': 'Taking a room apart needs at least two devices.',
     'no_free_group': 'No free MAX! group ID left.',
+    'group_move_failed': 'These devices did not take the new group: {devices}. Please try again.',
     'no_free_virtual_address': 'No free virtual MAX! address left.',
     'topology_devices_list': "The topology JSON has no valid 'devices' list.",
     'topology_object': 'The topology must be a JSON object.',
