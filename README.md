@@ -587,7 +587,7 @@ Repository layout:
 
 ## Changelog
 
-### Unreleased
+### 0.6.25
 
 - Fix: a command for one room could also change another room, even while a
   window was open there. When telegrams overlap, the receive buffer of the CUL
