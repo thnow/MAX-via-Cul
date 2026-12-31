@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from dataclasses import dataclass
 from typing import Any
@@ -574,14 +575,19 @@ TELEGRAM_TYPES = frozenset(
     value for name, value in vars(const).items() if name.startswith("MSG_") and isinstance(value, int)
 )
 # These always have the same size.
-TELEGRAM_FIXED_LENGTHS = {MSG_SHUTTER_CONTACT_STATE: 11, MSG_WALL_THERMOSTAT_CONTROL: 12}
+TELEGRAM_FIXED_LENGTHS = {
+    const.MSG_CONFIG_TEMPERATURES: 17,
+    const.MSG_CONFIG_VALVE: 14,
+    MSG_SHUTTER_CONTACT_STATE: 11,
+    MSG_WALL_THERMOSTAT_CONTROL: 12,
+}
 # Start of the usual device telegrams: length, counter, flags, type.
 _TELEGRAM_START = re.compile(
     rb"[\x0b\x0c\x0e\x0f\x10\x11].(?:\x02\x02|\x04\x42|[\x05\x06]\x30|\x04[\x60\x70])", re.DOTALL
 )
 
 
-def telegram_fault(line: str) -> str | None:
+def telegram_fault(line: str, known: Collection[int] = ()) -> str | None:
     """Tell why a received "Z" line cannot be one intact telegram.
 
     When telegrams overlap, the receive buffer of the CUL can get out of
@@ -589,6 +595,9 @@ def telegram_fault(line: str) -> str | None:
     ``Z0C91044202B6DA06 0EB002020ADD``: a wall thermostat's telegram that
     continues with the ACK of another device. Source and length look right,
     but destination, group and values are bytes of the other telegram.
+    ``known`` are the addresses of our devices and of the CUL itself. If the
+    sender is none of them, but one of them stands where no address belongs,
+    the bytes are shifted: ``Z0B0E3C02 020AD5 911234 57`` is from 0AD591.
     Returns None for an intact telegram and for lines that are none (ZERR).
     """
     try:
@@ -611,6 +620,11 @@ def telegram_fault(line: str) -> str | None:
     # behind the source address (bytes 4-6); the start may be cut off by the end
     if _TELEGRAM_START.search(data, 7):
         return "contains the start of another telegram"
+    if known and int.from_bytes(data[4:7]) not in known:
+        for at in range(len(data) - 2):
+            # 4: sender, 7: receiver (a foreign central may address our devices)
+            if at not in (4, 7) and int.from_bytes(data[at : at + 3]) in known:
+                return "address in the wrong place"
     return None
 
 

@@ -27,7 +27,19 @@ BROKEN = [
     "Z013807",
     "Z0001",
     "Z05834507404F00",
+    "Z0CB304115002020E8703A0000200",  # too short for temperature settings
+    "Z0ADD54123457000138072614",  # too short for valve settings
 ]
+# Shifted: the sender does not exist, a known address stands in the wrong place.
+SHIFTED = [
+    "Z0B0E3C02020AD5911234570001",
+    "Z0F8C0E4002020AD5911234570001381126",
+    "Z0E8402020711CD02020E8703A0000200",
+    "Z0E2C8A0102020AD59112345700013808",
+    "Z0F1E8B000460070BC30000000038002400",
+    "Z0A0E3C02020AD59112345700",
+]
+KNOWN = {0x123456, 0x123457, 0x0AD591, 0x0E8703, 0x070BC3, 0x07404F, 0x058345}
 INTACT = [
     "Z0CC6044205834507404F0018C12A",
     "Z0EC6020207404F058345000138001821",
@@ -55,6 +67,33 @@ def test_broken_telegrams_are_recognised(line: str) -> None:
 @pytest.mark.parametrize("line", INTACT)
 def test_intact_telegrams_pass(line: str) -> None:
     assert telegram_fault(line) is None
+
+
+@pytest.mark.parametrize("line", SHIFTED)
+def test_shifted_telegrams_are_recognised(line: str) -> None:
+    assert telegram_fault(line) is None  # not visible without our addresses
+    assert telegram_fault(line, KNOWN) == "address in the wrong place"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        *INTACT,
+        "Z1700000007BCAF123456001801FF4B45513031343432343132",  # an unknown device wants to pair
+        "Z0C010442AAAAAA0AD5910024C8",  # a neighbour's central talks to our device
+        "Z0B010630BBBBBBCCCCCC0010",  # a neighbour's window contact
+    ],
+)
+def test_unknown_senders_are_not_broken(line: str) -> None:
+    assert telegram_fault(line, KNOWN) is None
+
+
+async def test_shifted_telegram_is_counted(coordinator) -> None:
+    coordinator._devices["0AD591"] = KnownDevice(
+        address="0AD591", device_type=DEVICE_WALL_THERMOSTAT, name="Küche", paired=True
+    )
+    await coordinator._handle_line(SHIFTED[0])
+    assert coordinator.get_cul_credit_status()["broken_telegrams"] == 1
 
 
 def test_error_lines_are_not_telegrams() -> None:

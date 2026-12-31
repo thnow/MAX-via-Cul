@@ -2203,7 +2203,7 @@ class CulMaxCoordinator:
             _LOGGER.debug("Non-MAX line ignored: %s", line)
             return
 
-        fault = telegram_fault(line)
+        fault = telegram_fault(line, self._known_addresses())
         if fault is not None:
             self._note_broken_telegram(line, fault)
             return
@@ -2453,6 +2453,10 @@ class CulMaxCoordinator:
             if device.external_sensor:
                 addresses.add(self._device_wall_thermostat(device))
         return addresses
+
+    def _known_addresses(self) -> set[int]:
+        """All our devices, the CUL and its virtual wall thermostats."""
+        return {self.own_address, *self._wall_thermostat_addresses(), *(int(a, 16) for a in self._devices)}
 
     def _allocate_wall_thermostat(self, sensor: str, exclude: str = "") -> int:
         """Virtual wall thermostat for a sensor: shared per sensor, one per room."""
